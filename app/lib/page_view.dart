@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -55,22 +56,37 @@ class PageRenderer {
   }
 }
 
-TextStyle annotTextStyle(Annot a, double zoom) => TextStyle(
-      fontSize: a.size * zoom,
-      height: 1.2,
-      color: a.color,
-      fontWeight: a.bold ? FontWeight.w700 : FontWeight.w400,
-      fontStyle: a.italic ? FontStyle.italic : FontStyle.normal,
-      fontFamily: a.font == 'serif' ? 'Times New Roman' : a.font == 'mono' ? 'Courier New' : 'Arial',
-      fontFamilyFallback: a.font == 'serif'
-          ? const ['Times', 'Liberation Serif', 'Noto Serif', 'serif']
-          : a.font == 'mono'
-              ? const ['Courier', 'Liberation Mono', 'monospace']
-              : const ['Helvetica', 'Liberation Sans', 'Roboto', 'sans-serif'],
-    );
+const _stdFallback = {
+  'serif': ['Times', 'Liberation Serif', 'Noto Serif', 'serif'],
+  'mono': ['Courier', 'Liberation Mono', 'monospace'],
+  'sans': ['Helvetica', 'Liberation Sans', 'Roboto', 'sans-serif'],
+};
 
-Size textSize(Annot a) {
-  final tp = TextPainter(text: TextSpan(text: a.text.isEmpty ? ' ' : a.text, style: annotTextStyle(a, 1)), textDirection: TextDirection.ltr)..layout();
+TextStyle annotTextStyle(Annot a, double zoom, EditorState s) {
+  final fam = a.font == 'doc' ? a.fam : a.font;
+  final df = a.font == 'doc' && !a.fallback ? s.docFontByKey(a.docFont) : null;
+  if (df != null && df.family != null) {
+    return TextStyle(
+        fontSize: a.size * zoom,
+        color: a.color,
+        fontFamily: df.family,
+        fontFamilyFallback: _stdFallback[fam],
+        letterSpacing: a.lsDoc * zoom,
+        wordSpacing: a.wsDoc * zoom);
+  }
+  return TextStyle(
+    fontSize: a.size * zoom,
+    color: a.color,
+    letterSpacing: a.lsStd * zoom,
+    fontWeight: a.bold ? FontWeight.w700 : FontWeight.w400,
+    fontStyle: a.italic ? FontStyle.italic : FontStyle.normal,
+    fontFamily: fam == 'serif' ? 'Times New Roman' : fam == 'mono' ? 'Courier New' : 'Arial',
+    fontFamilyFallback: _stdFallback[fam],
+  );
+}
+
+Size textSize(Annot a, EditorState s) {
+  final tp = TextPainter(text: TextSpan(text: a.text.isEmpty ? ' ' : a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
   return tp.size;
 }
 
@@ -104,7 +120,7 @@ Annot? hitTest(EditorState s, PageItem p, Offset pt, double tol) {
           if (_segDist(pt, a.pts[i - 1], a.pts[i]) <= tol + a.width / 2) return a;
         }
       case AType.text:
-        final q = _toLocal(pt, a.a, turns), sz = textSize(a);
+        final q = _toLocal(pt, a.a, turns), sz = textSize(a, s);
         if ((Offset.zero & sz).inflate(tol).contains(q)) return a;
       case AType.image:
         final q = _toLocal(pt, a.a, turns);
@@ -115,17 +131,29 @@ Annot? hitTest(EditorState s, PageItem p, Offset pt, double tol) {
 }
 
 class OverlayPainter extends CustomPainter {
-  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft);
+  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft, {this.textLines = const [], this.hover});
   final EditorState s;
   final PageItem p;
   final double zoom;
   final int? selId;
   final Annot? draft;
+  final List<TLine> textLines;
+  final TLine? hover;
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.scale(zoom);
     final turns = s.totalRot(p);
+    if (textLines.isNotEmpty) {
+      final edge = Paint()
+        ..color = const Color(0x66D6342C)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1 / zoom;
+      for (final l in textLines) {
+        if (identical(l, hover)) canvas.drawRect(l.bounds.inflate(1), Paint()..color = const Color(0x22D6342C));
+        canvas.drawRect(l.bounds.inflate(1), edge);
+      }
+    }
     for (final a in [...p.annots, if (draft != null) draft!]) {
       final paint = Paint()
         ..color = a.color
@@ -164,7 +192,7 @@ class OverlayPainter extends CustomPainter {
           if (turns != 0) canvas.rotate(-turns * math.pi / 2);
           Size sz;
           if (a.type == AType.text) {
-            final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1)), textDirection: TextDirection.ltr)..layout();
+            final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
             tp.paint(canvas, Offset.zero);
             sz = tp.size;
           } else {
@@ -209,11 +237,14 @@ class OverlayPainter extends CustomPainter {
 
 /// One page: rendered image, annotation overlay, form fields and input handling.
 class PageWidget extends StatefulWidget {
-  const PageWidget({super.key, required this.s, required this.page, required this.onTextTap, required this.onEditText});
+  const PageWidget(
+      {super.key, required this.s, required this.page, required this.onTextTap, required this.onEditText, required this.onEditExisting, required this.onOcrArea});
   final EditorState s;
   final PageItem page;
   final Future<void> Function(PageItem page, Offset at) onTextTap;
   final Future<void> Function(PageItem page, Annot a) onEditText;
+  final Future<void> Function(PageItem page, TLine line, Color bg, Color fg) onEditExisting;
+  final Future<void> Function(PageItem page, Rect area) onOcrArea;
 
   @override
   State<PageWidget> createState() => _PageWidgetState();
@@ -229,6 +260,62 @@ class _PageWidgetState extends State<PageWidget> {
   bool _resize = false;
   bool _moved = false;
   DateTime _lastTap = DateTime(0);
+  Future<ByteData?>? _pixels;
+  ui.Image? _pixelsOf;
+  TLine? _hover;
+
+  /// Background and text colour of an area of the rendered page.
+  Future<(Color, Color)> _sampleColors(Rect r) async {
+    final img = _img;
+    if (img == null) return (Colors.white, Colors.black);
+    if (!identical(_pixelsOf, img)) {
+      _pixelsOf = img;
+      _pixels = img.toByteData(format: ui.ImageByteFormat.rawRgba);
+    }
+    final bd = await _pixels;
+    if (bd == null) return (Colors.white, Colors.black);
+    final k = img.width / s.baseSize(p).width;
+    final x0 = (r.left * k).floor().clamp(0, img.width - 1), y0 = (r.top * k).floor().clamp(0, img.height - 1);
+    final x1 = (r.right * k).ceil().clamp(x0 + 1, img.width), y1 = (r.bottom * k).ceil().clamp(y0 + 1, img.height);
+    int px(int x, int y) => bd.getUint32((y * img.width + x) * 4); // RGBA
+    final counts = <int, int>{};
+    void edge(int x, int y) {
+      final v = px(x, y) & 0xF8F8F800;
+      counts[v] = (counts[v] ?? 0) + 1;
+    }
+    for (var x = x0; x < x1; x++) {
+      edge(x, y0);
+      edge(x, y1 - 1);
+    }
+    for (var y = y0; y < y1; y++) {
+      edge(x0, y);
+      edge(x1 - 1, y);
+    }
+    final bgv = counts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+    int ch(int v, int sh) => (v >> sh) & 0xFF;
+    final br = ch(bgv, 24) + 4, bgG = ch(bgv, 16) + 4, bb = ch(bgv, 8) + 4;
+    var best = 0, fg = 0xFF000000;
+    for (var y = y0; y < y1; y++) {
+      for (var x = x0; x < x1; x++) {
+        final v = px(x, y);
+        final d = (ch(v, 24) - br).abs() + (ch(v, 16) - bgG).abs() + (ch(v, 8) - bb).abs();
+        if (d > best) {
+          best = d;
+          fg = v;
+        }
+      }
+    }
+    final bg = (br > 250 && bgG > 250 && bb > 250) ? Colors.white : Color.fromARGB(255, br.clamp(0, 255), bgG.clamp(0, 255), bb.clamp(0, 255));
+    final fgc = best < 60 ? Colors.black : Color.fromARGB(255, ch(fg, 24), ch(fg, 16), ch(fg, 8));
+    return (bg, fgc);
+  }
+
+  TLine? _lineAt(Offset pt) {
+    for (final l in s.linesOf(p)) {
+      if (l.bounds.inflate(2).contains(pt)) return l;
+    }
+    return null;
+  }
 
   EditorState get s => widget.s;
   PageItem get p => widget.page;
@@ -290,6 +377,9 @@ class _PageWidgetState extends State<PageWidget> {
       case Tool.pen:
         _draft = Annot(id: s.nextId(), type: AType.pen, pts: [pt], color: s.color, width: s.strokeWidth);
         _lock(true);
+      case Tool.ocr:
+        _draft = Annot(id: s.nextId(), type: AType.rect, a: pt, b: pt, color: const Color(0xFFD6342C), width: 1.2 / s.zoom);
+        _lock(true);
       default:
         _lock(true);
     }
@@ -349,6 +439,13 @@ class _PageWidgetState extends State<PageWidget> {
     }
     final d = _draft;
     _draft = null;
+    if (d != null && s.tool == Tool.ocr) {
+      setState(() {});
+      final r = d.rect;
+      if (r.width * s.zoom < 8 || r.height * s.zoom < 8) return;
+      await widget.onOcrArea(p, r);
+      return;
+    }
     if (d != null) {
       final big = d.type == AType.pen ? d.pts.length > 1 : (d.b - d.a).distance * s.zoom > 4;
       if (big) {
@@ -360,6 +457,12 @@ class _PageWidgetState extends State<PageWidget> {
     }
     if (wasMoved) return;
     switch (s.tool) {
+      case Tool.edittext:
+        final l = _lineAt(pt);
+        if (l == null) return;
+        if (s.intrinsicRot(p) != 0 && !l.ocr) return;
+        final (bg, fg) = await _sampleColors(l.bounds);
+        await widget.onEditExisting(p, l, bg, fg);
       case Tool.text:
         final hit = hitTest(s, p, pt, 6 / s.zoom);
         if (hit != null && hit.type == AType.text) {
@@ -462,6 +565,8 @@ class _PageWidgetState extends State<PageWidget> {
     final zoom = s.zoom, base = s.baseSize(p), view = s.viewSize(p);
     _ensureImage(zoom);
     final sel = s.sel?.page == p.id ? s.sel!.annot : null;
+    final editing = s.tool == Tool.edittext;
+    if (editing) s.ensureLines(p);
     return SizedBox(
       width: view.width * zoom,
       height: view.height * zoom,
@@ -475,7 +580,15 @@ class _PageWidgetState extends State<PageWidget> {
             child: Stack(children: [
               if (_img != null) Positioned.fill(child: RawImage(image: _img, fit: BoxFit.fill)),
               Positioned.fill(
-                child: Listener(
+                child: MouseRegion(
+                  onHover: editing
+                      ? (e) {
+                          final l = _lineAt(_pt(e.localPosition));
+                          if (!identical(l, _hover)) setState(() => _hover = l);
+                        }
+                      : null,
+                  cursor: editing && _hover != null ? SystemMouseCursors.text : MouseCursor.defer,
+                  child: Listener(
                   behavior: HitTestBehavior.opaque,
                   onPointerDown: _onDown,
                   onPointerMove: _onMove,
@@ -486,7 +599,8 @@ class _PageWidgetState extends State<PageWidget> {
                     _drag = null;
                     _lock(false);
                   },
-                  child: CustomPaint(painter: OverlayPainter(s, p, zoom, sel, _draft)),
+                  child: CustomPaint(painter: OverlayPainter(s, p, zoom, sel, _draft, textLines: editing ? s.linesOf(p) : const [], hover: _hover)),
+                ),
                 ),
               ),
               ..._formFields(zoom),

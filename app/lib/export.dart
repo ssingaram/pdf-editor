@@ -5,6 +5,7 @@ import 'package:image/image.dart' as img;
 import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import 'ocr.dart';
 import 'state.dart';
 
 sf.PdfColor _c(Color c) => sf.PdfColor((c.r * 255).round(), (c.g * 255).round(), (c.b * 255).round());
@@ -12,9 +13,10 @@ sf.PdfColor _c(Color c) => sf.PdfColor((c.r * 255).round(), (c.g * 255).round(),
 const _rots = [px.PdfPageRotation.none, px.PdfPageRotation.clockwise90, px.PdfPageRotation.clockwise180, px.PdfPageRotation.clockwise270];
 
 sf.PdfFont pdfFont(Annot a) {
-  final fam = a.font == 'serif'
+  final f = a.font == 'doc' ? a.fam : a.font;
+  final fam = f == 'serif'
       ? sf.PdfFontFamily.timesRoman
-      : a.font == 'mono'
+      : f == 'mono'
           ? sf.PdfFontFamily.courier
           : sf.PdfFontFamily.helvetica;
   final styles = <sf.PdfFontStyle>[if (a.bold) sf.PdfFontStyle.bold, if (a.italic) sf.PdfFontStyle.italic];
@@ -46,9 +48,41 @@ void _applyForms(sf.PdfDocument d, int src, EditorState s, bool flatten) {
   if (flatten && fields.count > 0) d.form.flattenAllFields();
 }
 
+/// Invisible text from OCR, so scanned pages become searchable and selectable.
+void _drawOcrLayer(sf.PdfPage page, PageItem p, EditorState s) {
+  if (p.src < 0) return;
+  final o = s.ocr[EditorState.key(p)];
+  if (o == null || !o.searchable) return;
+  final g = page.graphics;
+  g.save();
+  g.setTransparency(0);
+  final brush = sf.PdfSolidBrush(sf.PdfColor(0, 0, 0));
+  for (final l in o.lines) {
+    final words = l.words.isNotEmpty ? l.words : [OcrWord(l.text, l.box)];
+    for (final w in words) {
+      final t = w.text.trim();
+      if (t.isEmpty || w.box.height <= 0) continue;
+      final size = (w.box.height * .85).clamp(2.0, 300.0);
+      final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, size);
+      double width;
+      try {
+        width = font.measureString(t).width;
+      } catch (_) {
+        continue;
+      }
+      final cs = t.length > 1 ? (w.box.width - width) / t.length : 0.0;
+      try {
+        g.drawString(t, font, brush: brush, bounds: Rect.fromLTWH(w.box.left, w.box.top, 0, 0), format: sf.PdfStringFormat(characterSpacing: cs));
+      } catch (_) {}
+    }
+  }
+  g.restore();
+}
+
 /// Draw annotations on an unrotated page. [turns] is the total clockwise rotation
 /// the reader will see, used to keep text and images upright.
 void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
+  _drawOcrLayer(page, p, s);
   final g = page.graphics;
   for (final a in p.annots) {
     switch (a.type) {
@@ -71,10 +105,14 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
           g.drawLine(pen, a.pts[i - 1], a.pts[i]);
         }
       case AType.text:
+        final doc = a.font == 'doc' && !a.fallback ? s.docFontByKey(a.docFont)?.pdfFont(a.size) : null;
+        final fmt = doc != null
+            ? sf.PdfStringFormat(characterSpacing: a.lsDoc, wordSpacing: a.wsDoc, measureTrailingSpaces: true)
+            : sf.PdfStringFormat(characterSpacing: a.lsStd, measureTrailingSpaces: true);
         g.save();
         g.translateTransform(a.a.dx, a.a.dy);
         if (turns != 0) g.rotateTransform(-90.0 * turns);
-        g.drawString(a.text, pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), bounds: const Rect.fromLTWH(0, 0, 0, 0));
+        g.drawString(a.text, doc ?? pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), bounds: const Rect.fromLTWH(0, 0, 0, 0), format: fmt);
         g.restore();
       case AType.image:
         final im = s.images[a.imageKey];

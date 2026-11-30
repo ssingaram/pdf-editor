@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import Vision
 
 // Collects PDFs opened from Finder (double-click / Open With) and hands them to
 // Flutter on the "pdf_editor/open" channel.
@@ -23,6 +24,12 @@ class AppDelegate: FlutterAppDelegate {
         self?.dartReady = true
         result(self?.pending.isEmpty == false ? self?.pending : nil)
         self?.pending.removeAll()
+      } else if call.method == "ocr" {
+        guard let args = call.arguments as? [String: Any], let path = args["path"] as? String else { result(nil); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+          let lines = AppDelegate.recognize(path: path)
+          DispatchQueue.main.async { result(lines) }
+        }
       } else {
         result(FlutterMethodNotImplemented)
       }
@@ -44,6 +51,37 @@ class AppDelegate: FlutterAppDelegate {
     } else {
       pending.append(contentsOf: pdfs)
     }
+  }
+
+  /// Apple Vision OCR: lines with word boxes in image pixels (top-left origin).
+  static func recognize(path: String) -> [[String: Any]] {
+    guard let img = NSImage(contentsOfFile: path),
+          let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
+    let w = Double(cg.width), h = Double(cg.height)
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .accurate
+    req.usesLanguageCorrection = true
+    let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+    do { try handler.perform([req]) } catch { return [] }
+    func box(_ r: CGRect) -> [String: Double] {
+      return ["x": Double(r.minX) * w, "y": (1 - Double(r.maxY)) * h, "w": Double(r.width) * w, "h": Double(r.height) * h]
+    }
+    var out: [[String: Any]] = []
+    for obs in req.results ?? [] {
+      guard let cand = obs.topCandidates(1).first else { continue }
+      let s = cand.string
+      var words: [[String: Any]] = []
+      s.enumerateSubstrings(in: s.startIndex..<s.endIndex, options: .byWords) { sub, range, _, _ in
+        guard let sub = sub, let rect = try? cand.boundingBox(for: range) else { return }
+        var m: [String: Any] = ["t": sub]
+        for (k, v) in box(rect.boundingBox) { m[k] = v }
+        words.append(m)
+      }
+      var line: [String: Any] = ["t": s, "words": words]
+      for (k, v) in box(obs.boundingBox) { line[k] = v }
+      out.append(line)
+    }
+    return out
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

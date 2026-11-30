@@ -13,6 +13,8 @@ import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'export.dart';
+import 'fonts.dart';
+import 'ocr.dart';
 import 'page_view.dart';
 import 'state.dart';
 
@@ -41,6 +43,7 @@ class _HomeState extends State<Home> {
     s.addListener(_onState);
     _scroll.addListener(_trackPage);
     openChannel.setMethodCallHandler(_onPlatform);
+    AiSettings.load().then((a) => s.ai = a);
     WidgetsBinding.instance.addPostFrameCallback((_) => _launch());
   }
 
@@ -388,12 +391,15 @@ class _HomeState extends State<Home> {
   }
 
   // ---------- dialogs ----------
-  Future<void> _textDialog(PageItem p, {Offset? at, Annot? edit}) async {
+  /// Add or edit a text annotation. Returns true when a change was made.
+  Future<bool> _textDialog(PageItem p, {Offset? at, Annot? edit}) async {
     final c = TextEditingController(text: edit?.text ?? '');
     var size = edit?.size ?? s.fontSize;
     var font = edit?.font ?? s.font;
     var bold = edit?.bold ?? s.bold, italic = edit?.italic ?? s.italic;
     var color = edit?.color ?? s.color;
+    final docF = s.docFontByKey(edit?.docFont);
+    if (font == 'doc' && docF == null) font = edit?.fam ?? 'sans';
     final r = await showDialog<String>(
         context: context,
         builder: (ctx) => StatefulBuilder(
@@ -407,10 +413,11 @@ class _HomeState extends State<Home> {
                       Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
                         DropdownButton<String>(
                             value: font,
-                            items: const [
-                              DropdownMenuItem(value: 'sans', child: Text('Helvetica')),
-                              DropdownMenuItem(value: 'serif', child: Text('Times')),
-                              DropdownMenuItem(value: 'mono', child: Text('Courier')),
+                            items: [
+                              if (docF != null) DropdownMenuItem(value: 'doc', child: Text('${docF.name} (from PDF)')),
+                              const DropdownMenuItem(value: 'sans', child: Text('Helvetica')),
+                              const DropdownMenuItem(value: 'serif', child: Text('Times')),
+                              const DropdownMenuItem(value: 'mono', child: Text('Courier')),
                             ],
                             onChanged: (v) => set(() => font = v ?? font)),
                         SizedBox(
@@ -435,14 +442,14 @@ class _HomeState extends State<Home> {
                     FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('OK')),
                   ],
                 )));
-    if (r == null) return;
+    if (r == null) return false;
     if (r == '\u0000delete' && edit != null) {
       p.annots.removeWhere((x) => x.id == edit.id);
       s.sel = null;
       s.commit();
-      return;
+      return true;
     }
-    if (r.trim().isEmpty) return;
+    if (r.trim().isEmpty) return false;
     s
       ..fontSize = size
       ..font = font
@@ -450,6 +457,9 @@ class _HomeState extends State<Home> {
       ..italic = italic
       ..color = color;
     if (edit != null) {
+      if (font != edit.font && font != 'doc') {
+        edit.lsStd = 0; // spacing was measured for the original font
+      }
       edit
         ..text = r
         ..size = size
@@ -457,12 +467,21 @@ class _HomeState extends State<Home> {
         ..bold = bold
         ..italic = italic
         ..color = color;
+      if (font == 'doc' && docF != null) {
+        final miss = docF.missing(r);
+        final was = edit.fallback;
+        edit.fallback = miss.isNotEmpty || !docF.usable;
+        if (edit.fallback && !was) {
+          _toast('The PDF’s font “${docF.name}” doesn’t contain ${miss.take(8).join(' ')} — this line now uses ${{'serif': 'Times', 'mono': 'Courier'}[edit.fam] ?? 'Helvetica'}, sized to match');
+        }
+      }
     } else {
       final a = Annot(id: s.nextId(), type: AType.text, a: at! - Offset(0, size * .6), text: r, size: size, font: font, bold: bold, italic: italic, color: color);
       p.annots.add(a);
       s.sel = (page: p.id, annot: a.id);
     }
     s.commit();
+    return true;
   }
 
   List<Widget> _swatches(Color cur, void Function(Color) onPick, {List<Color>? colors}) => [
@@ -603,9 +622,346 @@ class _HomeState extends State<Home> {
     }
   }
 
+  // ---------- edit existing text ----------
+  Future<void> _editExisting(PageItem p, TLine l, Color bg, Color fg) async {
+    final fam = RegExp(r'courier|mono|consol', caseSensitive: false).hasMatch(l.font)
+        ? 'mono'
+        : (RegExp(r'times|roman|serif|georgia|garamond|cambria|minion|book|palatino', caseSensitive: false).hasMatch(l.font) &&
+                !RegExp(r'sans', caseSensitive: false).hasMatch(l.font))
+            ? 'serif'
+            : 'sans';
+    DocFont? df;
+    if (!l.ocr) {
+      try {
+        df = await s.docFontFor(p.src, l.font);
+      } catch (_) {}
+    }
+    final size = double.parse(l.size.toStringAsFixed(2));
+    final text = l.text;
+    final n = text.runes.length;
+    // Spacing that makes the replacement exactly as wide as the original line.
+    final t = Annot(id: s.nextId(), type: AType.text, a: l.bounds.topLeft, text: text, size: size, color: fg, bold: l.bold, italic: l.italic, fam: fam, font: fam);
+    try {
+      final w = pdfFont(t).measureString(text).width;
+      if (n > 1 && (l.bounds.width / w - 1).abs() > .02) t.lsStd = ((l.bounds.width - w) / n).clamp(-size * .3, size * .5);
+    } catch (_) {}
+    if (df != null && df.covers(text)) {
+      final pf = df.pdfFont(size);
+      if (pf != null) {
+        t
+          ..font = 'doc'
+          ..docFont = '${p.src}|${_fontKey(p.src, df)}';
+        try {
+          final w = pf.measureString(text).width;
+          if (n > 1 && (l.bounds.width / w - 1).abs() > .02) t.lsDoc = ((l.bounds.width - w) / n).clamp(-size * .3, size * .5);
+        } catch (_) {}
+      }
+    }
+    final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
+    t.link = wo.id;
+    p.annots.addAll([wo, t]);
+    s.sel = (page: p.id, annot: t.id);
+    s.touch();
+    final changed = await _textDialog(p, edit: t);
+    // Cancelled: remove the cover and the text again.
+    if (!changed || !p.annots.any((x) => x.id == t.id)) {
+      p.annots.removeWhere((x) => x.id == t.id || x.id == wo.id);
+      s.sel = null;
+      s.touch();
+    }
+  }
+
+  String _fontKey(int src, DocFont f) {
+    final fonts = s.docFonts[src] ?? const {};
+    for (final e in fonts.entries) {
+      if (identical(e.value, f)) return e.key;
+    }
+    return normFontName(f.name);
+  }
+
+  // ---------- OCR ----------
+  Future<void> _aiDialog() async {
+    final ai = s.ai;
+    final c = {
+      'gk': TextEditingController(text: ai.geminiKey),
+      'gm': TextEditingController(text: ai.geminiModel),
+      'ok': TextEditingController(text: ai.openaiKey),
+      'om': TextEditingController(text: ai.openaiModel),
+      'ak': TextEditingController(text: ai.anthropicKey),
+      'am': TextEditingController(text: ai.anthropicModel),
+    };
+    Widget prov(String title, String k, String m, String link, String note) => Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(border: Border.all(color: Colors.black12), borderRadius: BorderRadius.circular(10)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Text(note, style: const TextStyle(fontSize: 12)),
+            const SizedBox(height: 8),
+            TextField(controller: c[k], obscureText: true, decoration: const InputDecoration(labelText: 'API key', isDense: true, border: OutlineInputBorder())),
+            const SizedBox(height: 8),
+            TextField(controller: c[m], decoration: const InputDecoration(labelText: 'Model', isDense: true, border: OutlineInputBorder())),
+            const SizedBox(height: 6),
+            SelectableText(link, style: const TextStyle(fontSize: 12, color: accent)),
+          ]),
+        );
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: const Text('AI accounts for OCR'),
+              content: SizedBox(
+                width: 460,
+                child: SingleChildScrollView(
+                  child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Use an AI engine for handwriting, tables and poor scans. Keys are stored only on this device and sent only to the service they belong to.',
+                        style: TextStyle(fontSize: 13)),
+                    const SizedBox(height: 12),
+                    prov('Gemini', 'gk', 'gm', 'https://aistudio.google.com/apikey', 'Get a key in Google AI Studio (free tier available). A Gemini app subscription doesn’t include API access.'),
+                    prov('ChatGPT / OpenAI', 'ok', 'om', 'https://platform.openai.com/api-keys', 'API usage is billed separately from a ChatGPT subscription.'),
+                    prov('Claude API', 'ak', 'am', 'https://console.anthropic.com/settings/keys', 'Billed per use, separately from a Claude plan.'),
+                  ]),
+                ),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () {
+                      for (final k in ['gk', 'ok', 'ak']) {
+                        c[k]!.clear();
+                      }
+                    },
+                    child: const Text('Forget all keys')),
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+              ],
+            ));
+    if (ok != true) return;
+    ai
+      ..geminiKey = c['gk']!.text.trim()
+      ..geminiModel = c['gm']!.text.trim().isEmpty ? ai.geminiModel : c['gm']!.text.trim()
+      ..openaiKey = c['ok']!.text.trim()
+      ..openaiModel = c['om']!.text.trim().isEmpty ? ai.openaiModel : c['om']!.text.trim()
+      ..anthropicKey = c['ak']!.text.trim()
+      ..anthropicModel = c['am']!.text.trim().isEmpty ? ai.anthropicModel : c['am']!.text.trim();
+    if (!ai.available(ai.engine)) ai.engine = Engine.device;
+    await ai.save();
+    _toast('AI accounts saved');
+  }
+
+  Future<void> _ocrDialog() async {
+    final ai = s.ai;
+    var engine = ai.available(ai.engine) ? ai.engine : Engine.device;
+    var scope = s.pageSel.isNotEmpty ? 'sel' : 'cur';
+    var mode = ai.mode;
+    var searchable = true;
+    final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+            builder: (ctx, set) => AlertDialog(
+                  title: const Text('Recognise text (OCR)'),
+                  content: SizedBox(
+                    width: 460,
+                    child: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        DropdownButtonFormField<String>(
+                          initialValue: scope,
+                          decoration: const InputDecoration(labelText: 'Pages'),
+                          items: [
+                            const DropdownMenuItem(value: 'cur', child: Text('Current page')),
+                            if (s.pageSel.isNotEmpty) DropdownMenuItem(value: 'sel', child: Text('Selected pages (${s.pageSel.length})')),
+                            DropdownMenuItem(value: 'all', child: Text('All pages (${s.pages.length})')),
+                          ],
+                          onChanged: (v) => set(() => scope = v ?? scope),
+                        ),
+                        const SizedBox(height: 14),
+                        const Text('Engine', style: TextStyle(fontWeight: FontWeight.w600)),
+                        for (final e in Engine.values)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            enabled: ai.available(e),
+                            leading: Icon(engine == e ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: ai.available(e) ? accent : null),
+                            title: Text(AiSettings.label(e)),
+                            subtitle: Text(e == Engine.device
+                                ? (ai.available(e) ? 'Free, private, offline. Can make the PDF searchable.' : 'Not available on this platform')
+                                : ai.available(e)
+                                    ? 'Best for handwriting, tables and poor scans'
+                                    : 'Add a key under AI accounts'),
+                            onTap: ai.available(e) ? () => set(() => engine = e) : null,
+                          ),
+                        TextButton.icon(
+                            onPressed: () {
+                              Navigator.pop(ctx, false);
+                              _aiDialog();
+                            },
+                            icon: const Icon(Icons.key_outlined),
+                            label: const Text('Set up AI accounts…')),
+                        if (engine != Engine.device)
+                          DropdownButtonFormField<String>(
+                            initialValue: mode,
+                            decoration: const InputDecoration(labelText: 'Output'),
+                            items: const [
+                              DropdownMenuItem(value: 'text', child: Text('Plain text')),
+                              DropdownMenuItem(value: 'markdown', child: Text('Text with tables (Markdown)')),
+                              DropdownMenuItem(value: 'csv', child: Text('Tables only (CSV)')),
+                            ],
+                            onChanged: (v) => set(() => mode = v ?? mode),
+                          ),
+                        if (engine == Engine.device)
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            value: searchable,
+                            onChanged: (v) => set(() => searchable = v ?? true),
+                            title: const Text('Make the saved PDF searchable'),
+                            subtitle: const Text('Adds an invisible text layer and lets “Edit text” work on scanned pages'),
+                          ),
+                      ]),
+                    ),
+                  ),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Recognise')),
+                  ],
+                )));
+    if (go != true) return;
+    ai
+      ..engine = engine
+      ..mode = mode;
+    await ai.save();
+    final targets = (scope == 'all'
+            ? s.pages
+            : scope == 'sel'
+                ? s.pages.where((p) => s.pageSel.contains(p.id)).toList()
+                : [s.pages[s.currentPage]])
+        .where((p) => p.src >= 0)
+        .toList();
+    if (targets.isEmpty) return _toast('Nothing to read on blank pages');
+    final out = <String>[];
+    Object? err;
+    var done = 0;
+    await _run('Recognising text…', () async {
+      for (final p in targets) {
+        final n = s.pages.indexOf(p) + 1;
+        setState(() => _busyText = 'Reading page $n (${done + 1} of ${targets.length})…');
+        try {
+          String text;
+          if (engine == Engine.device) {
+            final (png, k) = await renderPagePng(s, p, longSide: 2600);
+            final lines = await deviceOcr(png);
+            final page = OcrPage([for (final l in lines) l.scaled(1 / k)], searchable: searchable);
+            s.ocr[EditorState.key(p)] = page;
+            text = page.text;
+          } else {
+            final (png, _) = await renderPagePng(s, p, longSide: 2000);
+            text = await aiOcr(ai, engine, png, prompts[mode]!);
+          }
+          out.add(targets.length > 1 ? '--- Page $n ---\n$text' : text);
+          done++;
+        } catch (e) {
+          err = e;
+          break;
+        }
+      }
+    });
+    s.touch();
+    if (err != null && out.isEmpty) return _toast(err.toString().replaceFirst('Exception: ', ''));
+    if (err != null) _toast('${err.toString().replaceFirst('Exception: ', '')} — showing what was read so far');
+    final ext = engine != Engine.device && mode == 'csv' ? 'csv' : engine != Engine.device && mode == 'markdown' ? 'md' : 'txt';
+    await _showText('Recognised text — $done page${done == 1 ? '' : 's'}', out.join('\n\n'), ext,
+        note: engine == Engine.device && searchable ? 'A searchable text layer will be included when you save. “Edit text” now works on these pages.' : null);
+  }
+
+  Future<void> _ocrArea(PageItem p, Rect area) async {
+    if (p.src < 0) return;
+    final ai = s.ai;
+    final engine = ai.available(ai.engine) ? ai.engine : Engine.device;
+    String text = '';
+    List<OcrLine> lines = const [];
+    await _run('Reading selection…', () async {
+      final (png, k) = await renderPagePng(s, p, longSide: 3000);
+      final r = Rect.fromLTRB(area.left * k, area.top * k, area.right * k, area.bottom * k);
+      final crop = await cropPng(png, r);
+      if (engine == Engine.device) {
+        lines = [for (final l in await deviceOcr(crop)) l.scaled(1 / k, area.topLeft)];
+        text = lines.map((l) => l.text).join('\n');
+      } else {
+        text = await aiOcr(ai, engine, crop, prompts['region']!);
+      }
+    });
+    if (!mounted) return;
+    final replace = await _showText('Text in the selected area', text, 'txt', note: 'Engine: ${AiSettings.label(engine)}', canReplace: true);
+    if (replace == null) return;
+    // Replace the area with clean, editable text that matches the scan.
+    final heights = lines.map((l) => l.box.height).toList()..sort();
+    final rows = replace.split('\n');
+    var size = heights.isNotEmpty ? heights[heights.length ~/ 2] * .78 : (area.height / (rows.length * 1.3)).clamp(5.0, 40.0);
+    size = double.parse(size.clamp(4.0, 200.0).toStringAsFixed(1));
+    final origin = lines.isNotEmpty ? lines.first.box.topLeft : area.topLeft + const Offset(1, 1);
+    final t = Annot(id: s.nextId(), type: AType.text, a: origin, text: replace, size: size, color: Colors.black, fam: 'sans', font: 'sans');
+    if (lines.isNotEmpty) {
+      final widest = lines.reduce((a, b) => a.box.width > b.box.width ? a : b);
+      try {
+        final w = pdfFont(t).measureString(widest.text).width, n = widest.text.runes.length;
+        if (n > 1) t.lsStd = ((widest.box.width - w) / n).clamp(-size * .3, size * .5);
+      } catch (_) {}
+    }
+    final wo = Annot(id: s.nextId(), type: AType.whiteout, a: area.topLeft, b: area.bottomRight, color: Colors.white);
+    t.link = wo.id;
+    p.annots.addAll([wo, t]);
+    s.sel = (page: p.id, annot: t.id);
+    s.tool = Tool.select;
+    s.commit();
+  }
+
+  /// Shows recognised text with Copy / Save (and optionally Replace on page). Returns the text if Replace was chosen.
+  Future<String?> _showText(String title, String text, String ext, {String? note, bool canReplace = false}) async {
+    final c = TextEditingController(text: text.isEmpty ? '' : text);
+    return showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: Text(title),
+              content: SizedBox(
+                width: 560,
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  if (note != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(note, style: const TextStyle(fontSize: 13))),
+                  if (text.isEmpty) const Text('No text was found.'),
+                  TextField(
+                      controller: c,
+                      maxLines: 14,
+                      minLines: 6,
+                      style: const TextStyle(fontFamily: 'Consolas', fontFamilyFallback: ['Menlo', 'monospace'], fontSize: 13),
+                      decoration: const InputDecoration(border: OutlineInputBorder())),
+                ]),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: c.text));
+                      _toast('Copied');
+                    },
+                    child: const Text('Copy')),
+                TextButton(
+                    onPressed: () async {
+                      final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+                      final bytes = Uint8List.fromList(utf8.encode(c.text));
+                      final uri = await FilePicker.saveFile(dialogTitle: 'Save text', fileName: '$base-ocr.$ext', bytes: bytes, mimeType: ext == 'csv' ? 'text/csv' : 'text/plain');
+                      if (uri != null && uri.scheme == 'file') {
+                        final f = File(uri.toFilePath());
+                        if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes, flush: true);
+                      }
+                      if (uri != null) _toast('Saved');
+                    },
+                    child: Text('Save as .$ext')),
+                if (canReplace && text.isNotEmpty) TextButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Replace on page')),
+                FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+              ],
+            ));
+  }
+
   // ---------- UI ----------
   static const _tools = [
     (Tool.select, Icons.near_me_outlined, 'Select, move & fill forms (V)'),
+    (Tool.edittext, Icons.edit_note, 'Edit existing text (E)'),
     (Tool.text, Icons.title, 'Add text (T)'),
     (Tool.highlight, Icons.highlight, 'Highlight (H)'),
     (Tool.pen, Icons.gesture, 'Draw (D)'),
@@ -614,6 +970,7 @@ class _HomeState extends State<Home> {
     (Tool.whiteout, Icons.format_color_reset_outlined, 'Whiteout (W)'),
     (Tool.signature, Icons.draw_outlined, 'Signature (S)'),
     (Tool.image, Icons.image_outlined, 'Image (I)'),
+    (Tool.ocr, Icons.document_scanner_outlined, 'OCR an area (O)'),
   ];
 
   Widget _toolbar() {
@@ -645,6 +1002,9 @@ class _HomeState extends State<Home> {
                 onPressed: has ? () => _pickTool(t) : null,
                 icon: Icon(icon),
               ),
+            const VerticalDivider(width: 18, indent: 12, endIndent: 12),
+            TextButton.icon(onPressed: has ? _ocrDialog : null, icon: const Icon(Icons.text_snippet_outlined), label: const Text('OCR')),
+            IconButton(tooltip: 'AI accounts for OCR', onPressed: _aiDialog, icon: const Icon(Icons.key_outlined)),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),
             IconButton(tooltip: 'Undo (Ctrl+Z)', onPressed: s.canUndo ? s.undo : null, icon: const Icon(Icons.undo)),
             IconButton(tooltip: 'Redo (Ctrl+Y)', onPressed: s.canRedo ? s.redo : null, icon: const Icon(Icons.redo)),
@@ -684,6 +1044,8 @@ class _HomeState extends State<Home> {
         ? (a.type == AType.text ? 'Drag to move · double-click to edit' : a.type == AType.image ? 'Drag to move · drag the dot to resize' : 'Drag to move')
         : const {
             Tool.select: 'Tap an item to select it, or type into form fields',
+            Tool.edittext: 'Tap any line of text in the PDF to change it',
+            Tool.ocr: 'Drag around the text you want to recognise',
             Tool.text: 'Tap where the text should go',
             Tool.highlight: 'Drag over the area to highlight',
             Tool.pen: 'Draw freely on the page',
@@ -865,6 +1227,8 @@ class _HomeState extends State<Home> {
                     page: s.pages[i],
                     onTextTap: (p, at) => _textDialog(p, at: at),
                     onEditText: (p, a) => _textDialog(p, edit: a),
+                    onEditExisting: _editExisting,
+                    onOcrArea: _ocrArea,
                   ),
                 ),
               ),

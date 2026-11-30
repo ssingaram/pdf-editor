@@ -6,10 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import 'fonts.dart';
+import 'ocr.dart';
+
 /// Annotation kinds the editor can add.
 enum AType { text, highlight, pen, rect, line, whiteout, image }
 
-enum Tool { select, text, highlight, pen, rect, line, whiteout, signature, image }
+enum Tool { select, edittext, text, highlight, pen, rect, line, whiteout, signature, image, ocr }
 
 /// One annotation. All geometry is in UNROTATED page points (top-left origin),
 /// i.e. the page as stored in the file, before any /Rotate. Text and images are
@@ -18,7 +21,8 @@ enum Tool { select, text, highlight, pen, rect, line, whiteout, signature, image
 class Annot {
   Annot({required this.id, required this.type, this.a = Offset.zero, this.b = Offset.zero, List<Offset>? pts,
       this.color = const Color(0xFFD6342C), this.width = 2, this.text = '', this.size = 14, this.bold = false,
-      this.italic = false, this.font = 'sans', this.imageKey, this.w = 0, this.h = 0})
+      this.italic = false, this.font = 'sans', this.imageKey, this.w = 0, this.h = 0,
+      this.fam = 'sans', this.docFont, this.lsDoc = 0, this.wsDoc = 0, this.lsStd = 0, this.fallback = false, this.link})
       : pts = pts ?? <Offset>[];
   final int id;
   final AType type;
@@ -32,9 +36,18 @@ class Annot {
   String font;
   String? imageKey;
   double w, h;
+  // Edited text: [font] is 'doc' when the PDF's embedded font [docFont] is used;
+  // [fam] is the matching standard family used as fallback. Spacing values are
+  // in points and make the text as wide as the original line.
+  String fam;
+  String? docFont;
+  double lsDoc, wsDoc, lsStd;
+  bool fallback;
+  int? link; // id of the whiteout that belongs to this edited text
 
   Annot copy() => Annot(id: id, type: type, a: a, b: b, pts: List.of(pts), color: color, width: width, text: text,
-      size: size, bold: bold, italic: italic, font: font, imageKey: imageKey, w: w, h: h);
+      size: size, bold: bold, italic: italic, font: font, imageKey: imageKey, w: w, h: h,
+      fam: fam, docFont: docFont, lsDoc: lsDoc, wsDoc: wsDoc, lsStd: lsStd, fallback: fallback, link: link);
 
   Rect get rect => Rect.fromPoints(a, b);
 
@@ -81,7 +94,23 @@ extension on Annot {
     imageKey = o.imageKey;
     w = o.w;
     h = o.h;
+    fam = o.fam;
+    docFont = o.docFont;
+    lsDoc = o.lsDoc;
+    wsDoc = o.wsDoc;
+    lsStd = o.lsStd;
+    fallback = o.fallback;
   }
+}
+
+/// A line of existing text on a page (from the PDF's text, or from OCR).
+class TLine {
+  TLine({required this.text, required this.bounds, required this.size, required this.font, this.bold = false, this.italic = false, this.ocr = false});
+  final String text;
+  final Rect bounds; // unrotated page points
+  final double size;
+  final String font;
+  final bool bold, italic, ocr;
 }
 
 enum FieldKind { text, check, combo, radio }
@@ -128,6 +157,12 @@ class EditorState extends ChangeNotifier {
   Map<String, dynamic> forms = {}; // "src|field" -> value
   Set<String> dirty = {};
   final Map<String, ImgData> images = {};
+  final Map<String, List<TLine>> lines = {}; // "src:index" -> text lines
+  final Map<String, OcrPage> ocr = {}; // "src:index" -> OCR result
+  final Map<int, Map<String, DocFont>> docFonts = {}; // per source
+  final Map<int, sf.PdfDocument> _sfDocs = {};
+  final Set<String> _loadingLines = {};
+  AiSettings ai = AiSettings();
   final Set<int> pageSel = {};
   Tool tool = Tool.select;
   ({int page, int annot})? sel;
@@ -154,6 +189,70 @@ class EditorState extends ChangeNotifier {
   int _hi = -1;
 
   bool get hasDoc => pages.isNotEmpty;
+
+  static String key(PageItem p) => '${p.src}:${p.index}';
+
+  /// Text lines of a page: the PDF's own text, or the OCR result if it has none.
+  List<TLine> linesOf(PageItem p) {
+    if (p.src < 0) return const [];
+    final own = lines[key(p)];
+    if (own != null && own.isNotEmpty) return own;
+    final o = ocr[key(p)];
+    if (o == null) return own ?? const [];
+    return [
+      for (final l in o.lines)
+        if (l.text.trim().isNotEmpty) TLine(text: l.text, bounds: l.box, size: (l.box.height * .78).clamp(4, 200), font: '', ocr: true)
+    ];
+  }
+
+  /// Load (once) the text lines of a page with Syncfusion's text extractor.
+  void ensureLines(PageItem p) {
+    if (p.src < 0) return;
+    final k = key(p);
+    if (lines.containsKey(k) || _loadingLines.contains(k)) return;
+    _loadingLines.add(k);
+    Future(() {
+      try {
+        final d = _sfDocs[p.src] ??= sf.PdfDocument(inputBytes: sources[p.src].bytes);
+        final ex = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: p.index, endPageIndex: p.index);
+        lines[k] = [
+          for (final l in ex)
+            if (l.text.trim().isNotEmpty)
+              TLine(
+                  text: l.text.trimRight(),
+                  bounds: l.bounds,
+                  size: l.fontSize,
+                  font: l.fontName,
+                  bold: l.fontStyle.contains(sf.PdfFontStyle.bold) || RegExp(r'bold|black|heavy|semibold', caseSensitive: false).hasMatch(l.fontName),
+                  italic: l.fontStyle.contains(sf.PdfFontStyle.italic) || RegExp(r'italic|oblique', caseSensitive: false).hasMatch(l.fontName))
+        ];
+      } catch (e) {
+        debugPrint('text extraction failed: $e');
+        lines[k] = const [];
+      }
+      _loadingLines.remove(k);
+      notifyListeners();
+    });
+  }
+
+  /// The embedded font of a source that matches [fontName], if it can be reused.
+  Future<DocFont?> docFontFor(int src, String fontName) async {
+    final fonts = docFonts[src] ??= await PdfFontExtractor.extract(sources[src].bytes);
+    final n = normFontName(fontName);
+    if (n.isEmpty) return null;
+    if (fonts[n] != null) return fonts[n];
+    for (final e in fonts.entries) {
+      if (e.key.startsWith(n) || n.startsWith(e.key)) return e.value;
+    }
+    return null;
+  }
+
+  DocFont? docFontByKey(String? k) {
+    if (k == null) return null;
+    final i = k.indexOf('|');
+    if (i < 0) return null;
+    return docFonts[int.tryParse(k.substring(0, i)) ?? -1]?[k.substring(i + 1)];
+  }
   bool get canUndo => _hi > 0;
   bool get canRedo => _hi < _hist.length - 1;
 
@@ -246,7 +345,8 @@ class EditorState extends ChangeNotifier {
     final s = sel;
     if (s == null) return;
     final p = pageById(s.page);
-    p?.annots.removeWhere((a) => a.id == s.annot);
+    final a = selected;
+    p?.annots.removeWhere((x) => x.id == s.annot || (a?.link != null && x.id == a!.link));
     sel = null;
     commit();
   }
@@ -256,6 +356,13 @@ class EditorState extends ChangeNotifier {
     for (final s in sources) {
       await s.doc.dispose();
     }
+    for (final d in _sfDocs.values) {
+      d.dispose();
+    }
+    _sfDocs.clear();
+    lines.clear();
+    ocr.clear();
+    docFonts.clear();
     sources.clear();
     pages = [];
     forms = {};
