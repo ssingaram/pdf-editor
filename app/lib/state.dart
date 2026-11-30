@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -24,7 +25,7 @@ class Annot {
       this.color = const Color(0xFFD6342C), this.width = 2, this.text = '', this.size = 14, this.bold = false,
       this.italic = false, this.font = 'sans', this.imageKey, this.w = 0, this.h = 0,
       this.fam = 'sans', this.docFont, this.lsDoc = 0, this.wsDoc = 0, this.lsStd = 0, this.fallback = false, this.link,
-      this.origKey, this.ip, this.opacity = 1})
+      this.origKey, this.ip, this.opacity = 1, this.angle = 0})
       : pts = pts ?? <Offset>[];
   final int id;
   final AType type;
@@ -50,11 +51,12 @@ class Annot {
   String? origKey;
   ImgParams? ip;
   double opacity;
+  double angle; // free rotation of images, radians, around the centre
 
   Annot copy() => Annot(id: id, type: type, a: a, b: b, pts: List.of(pts), color: color, width: width, text: text,
       size: size, bold: bold, italic: italic, font: font, imageKey: imageKey, w: w, h: h,
       fam: fam, docFont: docFont, lsDoc: lsDoc, wsDoc: wsDoc, lsStd: lsStd, fallback: fallback, link: link,
-      origKey: origKey, ip: ip?.copy(), opacity: opacity);
+      origKey: origKey, ip: ip?.copy(), opacity: opacity, angle: angle);
 
   Rect get rect => Rect.fromPoints(a, b);
 
@@ -110,6 +112,7 @@ extension on Annot {
     origKey = o.origKey;
     ip = o.ip?.copy();
     opacity = o.opacity;
+    angle = o.angle;
   }
 }
 
@@ -173,6 +176,30 @@ class EditorState extends ChangeNotifier {
   final Map<int, sf.PdfDocument> _sfDocs = {};
   final Set<String> _loadingLines = {};
   AiSettings ai = AiSettings();
+
+  // In-place editing
+  int? editingText; // text annotation being typed into on the page
+  bool selAll = false; // select all text when inline editing starts
+  String imgMode = ''; // '', 'crop', 'paint', 'erase' for the selected image
+  Rect crop = const Rect.fromLTRB(0, 0, 1, 1); // normalised crop of the selected image
+  Color brushColor = const Color(0xFFD6342C);
+  double brushSize = 8; // points
+  String? panel; // 'adjust' | 'effects' side panel for the selected image
+  final Adjust adjust = Adjust();
+  String? effect;
+  double effectAmount = .5;
+  ui.Image? preview; // effect preview of the selected image
+  int? previewFor;
+
+  void clearImageModes() {
+    imgMode = '';
+    crop = const Rect.fromLTRB(0, 0, 1, 1);
+    panel = null;
+    adjust.reset();
+    effect = null;
+    preview = null;
+    previewFor = null;
+  }
   final Set<int> pageSel = {};
   Tool tool = Tool.select;
   ({int page, int annot})? sel;
@@ -373,7 +400,10 @@ class EditorState extends ChangeNotifier {
 
   void setTool(Tool t) {
     tool = t;
-    if (t != Tool.select) sel = null;
+    if (t != Tool.select) {
+      sel = null;
+      clearImageModes();
+    }
     notifyListeners();
   }
 

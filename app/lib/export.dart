@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 
@@ -121,7 +122,9 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
         if (a.opacity < 1) g.setTransparency(a.opacity.clamp(0.0, 1.0));
         g.translateTransform(a.a.dx, a.a.dy);
         if (turns != 0) g.rotateTransform(-90.0 * turns);
-        g.drawImage(sf.PdfBitmap(im.bytes), Rect.fromLTWH(0, 0, a.w, a.h));
+        g.translateTransform(a.w / 2, a.h / 2);
+        if (a.angle != 0) g.rotateTransform(a.angle * 180 / math.pi);
+        g.drawImage(sf.PdfBitmap(im.bytes), Rect.fromLTWH(-a.w / 2, -a.h / 2, a.w, a.h));
         g.restore();
     }
   }

@@ -4,8 +4,10 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
 
+import 'image_edit.dart';
 import 'state.dart';
 
 /// Renders a source page (unrotated) to a ui.Image at a given pixel width.
@@ -123,15 +125,31 @@ Annot? hitTest(EditorState s, PageItem p, Offset pt, double tol) {
         final q = _toLocal(pt, a.a, turns), sz = textSize(a, s);
         if ((Offset.zero & sz).inflate(tol).contains(q)) return a;
       case AType.image:
-        final q = _toLocal(pt, a.a, turns);
-        if (Rect.fromLTWH(0, 0, a.w, a.h).inflate(tol).contains(q)) return a;
+        if (ImgGeo(a, turns).inside(pt, tol)) return a;
     }
   }
   return null;
 }
 
+Offset _rot(Offset v, double t) => Offset(v.dx * math.cos(t) - v.dy * math.sin(t), v.dx * math.sin(t) + v.dy * math.cos(t));
+
+/// Geometry of an image annotation: page point -> image-local point (centre origin, image axes).
+class ImgGeo {
+  ImgGeo(this.a, this.turns);
+  final Annot a;
+  final int turns;
+  Offset get c => Offset(a.w / 2, a.h / 2);
+  Offset toU(Offset pt) => _toLocal(pt, a.a, turns);
+  Offset local(Offset pt) => _rot(toU(pt) - c, -a.angle);
+  Offset uToPage(Offset v) => _rot(v, -turns * math.pi / 2);
+  bool inside(Offset pt, [double tol = 0]) {
+    final l = local(pt);
+    return l.dx.abs() <= a.w / 2 + tol && l.dy.abs() <= a.h / 2 + tol;
+  }
+}
+
 class OverlayPainter extends CustomPainter {
-  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft, {this.textLines = const [], this.hover});
+  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft, {this.textLines = const [], this.hover, this.stroke});
   final EditorState s;
   final PageItem p;
   final double zoom;
@@ -139,6 +157,7 @@ class OverlayPainter extends CustomPainter {
   final Annot? draft;
   final List<TLine> textLines;
   final TLine? hover;
+  final Stroke? stroke;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -186,35 +205,111 @@ class OverlayPainter extends CustomPainter {
             bounds = path.getBounds();
           }
         case AType.text:
-        case AType.image:
+          if (a.id == s.editingText) break; // typed into the inline field instead
           canvas.save();
           canvas.translate(a.a.dx, a.a.dy);
           if (turns != 0) canvas.rotate(-turns * math.pi / 2);
-          Size sz;
-          if (a.type == AType.text) {
-            final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
-            tp.paint(canvas, Offset.zero);
-            sz = tp.size;
-          } else {
-            final im = s.images[a.imageKey];
-            sz = Size(a.w, a.h);
-            if (im != null) {
-              paintImage(canvas: canvas, rect: Offset.zero & sz, image: im.image, filterQuality: FilterQuality.medium, opacity: a.opacity.clamp(0.0, 1.0));
-            }
-          }
-          if (a.id == selId) _selBox(canvas, Offset.zero & sz, resize: a.type == AType.image);
+          final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
+          tp.paint(canvas, Offset.zero);
+          if (a.id == selId) _selBox(canvas, Offset.zero & tp.size);
           canvas.restore();
+        case AType.image:
+          _paintImage(canvas, a, turns);
       }
       if (a.id == selId && bounds != null) _selBox(canvas, bounds);
     }
   }
 
-  void _selBox(Canvas c, Rect r, {bool resize = false}) {
+  void _paintImage(Canvas canvas, Annot a, int turns) {
+    final im = s.images[a.imageKey];
+    canvas.save();
+    canvas.translate(a.a.dx, a.a.dy);
+    if (turns != 0) canvas.rotate(-turns * math.pi / 2);
+    canvas.translate(a.w / 2, a.h / 2);
+    if (a.angle != 0) canvas.rotate(a.angle);
+    final r = Rect.fromLTWH(-a.w / 2, -a.h / 2, a.w, a.h);
+    final selected = a.id == selId;
+    final pic = selected && s.previewFor == a.id && s.preview != null ? s.preview! : im?.image;
+    if (pic != null) {
+      final paint = Paint()
+        ..filterQuality = FilterQuality.medium
+        ..color = Color.fromRGBO(0, 0, 0, a.opacity.clamp(0.0, 1.0));
+      if (selected && s.panel == 'adjust' && !s.adjust.neutral) paint.colorFilter = ColorFilter.matrix(s.adjust.matrix());
+      canvas.drawImageRect(pic, Rect.fromLTWH(0, 0, pic.width.toDouble(), pic.height.toDouble()), r, paint);
+      final st = stroke;
+      if (selected && st != null && im != null && st.pts.isNotEmpty) {
+        final k = a.w / im.image.width;
+        canvas.save();
+        canvas.clipRect(r);
+        final sp = Paint()
+          ..color = st.erase ? const Color(0xAAFFFFFF) : st.color
+          ..strokeWidth = st.size * k
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..style = PaintingStyle.stroke;
+        final path = Path()..moveTo(r.left + st.pts.first.dx * k, r.top + st.pts.first.dy * k);
+        for (final q in st.pts.skip(1)) {
+          path.lineTo(r.left + q.dx * k, r.top + q.dy * k);
+        }
+        if (st.pts.length == 1) path.lineTo(r.left + st.pts.first.dx * k + .01, r.top + st.pts.first.dy * k);
+        canvas.drawPath(path, sp);
+        canvas.restore();
+      }
+    }
+    if (selected) {
+      if (s.imgMode == 'crop') {
+        final c = s.crop;
+        final cr = Rect.fromLTRB(r.left + c.left * a.w, r.top + c.top * a.h, r.left + c.right * a.w, r.top + c.bottom * a.h);
+        canvas.drawPath(Path()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(r)
+          ..addRect(cr), Paint()..color = const Color(0x99000000));
+        canvas.drawRect(cr, Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5 / zoom);
+        for (final q in [cr.topLeft, cr.topRight, cr.bottomRight, cr.bottomLeft]) {
+          _knob(canvas, q);
+        }
+      } else {
+        _selBox(canvas, r);
+        if (s.imgMode == '') {
+          for (final q in [r.topLeft, r.topRight, r.bottomRight, r.bottomLeft]) {
+            _knob(canvas, q);
+          }
+          final top = Offset(0, r.top - 26 / zoom);
+          canvas.drawLine(Offset(0, r.top), top, Paint()
+            ..color = const Color(0xFFD6342C)
+            ..strokeWidth = 1.5 / zoom);
+          _knob(canvas, top, round: true);
+        }
+      }
+    }
+    canvas.restore();
+  }
+
+  void _knob(Canvas c, Offset q, {bool round = false}) {
+    final fill = Paint()..color = round ? const Color(0xFFD6342C) : Colors.white;
+    final edge = Paint()
+      ..color = round ? Colors.white : const Color(0xFFD6342C)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2 / zoom;
+    if (round) {
+      c.drawCircle(q, 7 / zoom, fill);
+      c.drawCircle(q, 7 / zoom, edge);
+    } else {
+      final r = Rect.fromCenter(center: q, width: 11 / zoom, height: 11 / zoom);
+      c.drawRect(r, fill);
+      c.drawRect(r, edge);
+    }
+  }
+
+  void _selBox(Canvas c, Rect r) {
     final paint = Paint()
       ..color = const Color(0xFFD6342C)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 / zoom;
-    final rr = r.inflate(4 / zoom);
+    final rr = r.inflate(3 / zoom);
     const dash = 5.0;
     for (final (a, b) in [(rr.topLeft, rr.topRight), (rr.topRight, rr.bottomRight), (rr.bottomRight, rr.bottomLeft), (rr.bottomLeft, rr.topLeft)]) {
       final len = (b - a).distance, dir = (b - a) / len;
@@ -222,34 +317,38 @@ class OverlayPainter extends CustomPainter {
         c.drawLine(a + dir * t, a + dir * math.min(len, t + dash / zoom), paint);
       }
     }
-    if (resize) {
-      c.drawCircle(r.bottomRight, 7 / zoom, Paint()..color = const Color(0xFFD6342C));
-      c.drawCircle(r.bottomRight, 7 / zoom, Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2 / zoom);
-    }
   }
 
   @override
   bool shouldRepaint(covariant OverlayPainter old) => true;
 }
 
-/// One page: rendered image, annotation overlay, form fields and input handling.
+/// One page: rendered image, annotation overlay, inline text editor, form fields and input handling.
 class PageWidget extends StatefulWidget {
   const PageWidget(
-      {super.key, required this.s, required this.page, required this.onTextTap, required this.onEditText, required this.onEditExisting, required this.onOcrArea, required this.onImageArea});
+      {super.key,
+      required this.s,
+      required this.page,
+      required this.onEditExisting,
+      required this.onOcrArea,
+      required this.onImageArea,
+      required this.onEndEdit,
+      required this.onBakeStroke,
+      required this.onImagePlaced});
   final EditorState s;
   final PageItem page;
-  final Future<void> Function(PageItem page, Offset at) onTextTap;
-  final Future<void> Function(PageItem page, Annot a) onEditText;
   final Future<void> Function(PageItem page, TLine line, Color bg, Color fg) onEditExisting;
   final Future<void> Function(PageItem page, Rect area) onOcrArea;
   final Future<void> Function(PageItem page, Rect area) onImageArea;
+  final Future<void> Function() onEndEdit;
+  final Future<void> Function(Annot a, Stroke st) onBakeStroke;
+  final void Function(Annot a) onImagePlaced;
 
   @override
   State<PageWidget> createState() => _PageWidgetState();
 }
+
+enum _Drag { none, move, resize, rotate, crop, paint }
 
 class _PageWidgetState extends State<PageWidget> {
   ui.Image? _img;
@@ -258,7 +357,11 @@ class _PageWidgetState extends State<PageWidget> {
   Offset? _down;
   Annot? _drag;
   Annot? _orig;
-  bool _resize = false;
+  _Drag _mode = _Drag.none;
+  int _corner = 0; // resize: corner index; crop: 0-3 corners, 4 move
+  Rect _crop0 = Rect.zero;
+  double _angle0 = 0;
+  Stroke? _stroke;
   bool _moved = false;
   DateTime _lastTap = DateTime(0);
   Future<ByteData?>? _pixels;
@@ -336,35 +439,146 @@ class _PageWidgetState extends State<PageWidget> {
 
   Offset _pt(Offset local) => local / s.zoom;
 
+  /// Handles of the selected image on this page, or null.
+  (Annot, ImgGeo)? get _selImage {
+    final a = s.selected;
+    if (a == null || a.type != AType.image || s.sel!.page != p.id) return null;
+    return (a, ImgGeo(a, s.totalRot(p)));
+  }
+
+  bool _startImageDrag(Offset pt) {
+    final si = _selImage;
+    if (si == null) return false;
+    final (a, g) = si;
+    final l = g.local(pt), hw = a.w / 2, hh = a.h / 2, tol = 10 / s.zoom;
+    _orig = a.copy();
+    _drag = a;
+    if (s.imgMode == 'crop') {
+      final c = s.crop;
+      final corners = [Offset(-hw + c.left * a.w, -hh + c.top * a.h), Offset(-hw + c.right * a.w, -hh + c.top * a.h), Offset(-hw + c.right * a.w, -hh + c.bottom * a.h), Offset(-hw + c.left * a.w, -hh + c.bottom * a.h)];
+      _crop0 = c;
+      for (var i = 0; i < 4; i++) {
+        if ((l - corners[i]).distance < tol * 1.4) {
+          _mode = _Drag.crop;
+          _corner = i;
+          return true;
+        }
+      }
+      if (Rect.fromPoints(corners[0], corners[2]).contains(l)) {
+        _mode = _Drag.crop;
+        _corner = 4;
+        return true;
+      }
+      _drag = null;
+      return true; // swallow taps outside the crop box while cropping
+    }
+    if (s.imgMode == 'paint' || s.imgMode == 'erase') {
+      if (!g.inside(pt)) {
+        _drag = null;
+        return false;
+      }
+      final im = s.images[a.imageKey];
+      if (im == null) return false;
+      final k = im.image.width / a.w;
+      _stroke = Stroke(s.brushColor, s.brushSize * k, s.imgMode == 'erase')..pts.add((l + Offset(hw, hh)) * k);
+      _mode = _Drag.paint;
+      return true;
+    }
+    if ((l - Offset(0, -hh - 26 / s.zoom)).distance < tol * 1.3) {
+      _mode = _Drag.rotate;
+      _angle0 = math.atan2((g.toU(pt) - g.c).dy, (g.toU(pt) - g.c).dx);
+      return true;
+    }
+    final corners = [Offset(-hw, -hh), Offset(hw, -hh), Offset(hw, hh), Offset(-hw, hh)];
+    for (var i = 0; i < 4; i++) {
+      if ((l - corners[i]).distance < tol * 1.4) {
+        _mode = _Drag.resize;
+        _corner = i;
+        return true;
+      }
+    }
+    if (g.inside(pt, 2 / s.zoom)) {
+      _mode = _Drag.move;
+      return true;
+    }
+    _drag = null;
+    return false;
+  }
+
+  void _dragImage(Offset pt) {
+    final a = _drag!, o = _orig!, turns = s.totalRot(p);
+    final g0 = ImgGeo(o, turns);
+    switch (_mode) {
+      case _Drag.move:
+        if (_moved) a.a = o.a + (pt - _down!);
+      case _Drag.rotate:
+        final v = g0.toU(pt) - g0.c;
+        var ang = o.angle + math.atan2(v.dy, v.dx) - _angle0;
+        final deg = ang * 180 / math.pi;
+        final snap = (deg / 15).round() * 15;
+        if ((deg - snap).abs() < 3) ang = snap * math.pi / 180;
+        a.angle = ang;
+      case _Drag.resize:
+        final sx = (_corner == 1 || _corner == 2) ? 1.0 : -1.0, sy = _corner >= 2 ? 1.0 : -1.0;
+        final opp = g0.c + _rot(Offset(-sx * o.w / 2, -sy * o.h / 2), o.angle); // fixed corner, U frame
+        final d = _rot(g0.toU(pt) - opp, -o.angle);
+        final nw = math.max(12.0, sx * d.dx), nh = nw * o.h / o.w;
+        final nc = opp + _rot(Offset(sx * nw / 2, sy * nh / 2), o.angle);
+        a
+          ..w = nw
+          ..h = nh
+          ..a = o.a + g0.uToPage(nc - Offset(nw / 2, nh / 2));
+      case _Drag.crop:
+        final l = g0.local(pt), l0 = g0.local(_down!);
+        final dx = (l.dx - l0.dx) / o.w, dy = (l.dy - l0.dy) / o.h, c = _crop0;
+        const m = .03;
+        s.crop = switch (_corner) {
+          0 => Rect.fromLTRB((c.left + dx).clamp(0, c.right - m), (c.top + dy).clamp(0, c.bottom - m), c.right, c.bottom),
+          1 => Rect.fromLTRB(c.left, (c.top + dy).clamp(0, c.bottom - m), (c.right + dx).clamp(c.left + m, 1), c.bottom),
+          2 => Rect.fromLTRB(c.left, c.top, (c.right + dx).clamp(c.left + m, 1), (c.bottom + dy).clamp(c.top + m, 1)),
+          3 => Rect.fromLTRB((c.left + dx).clamp(0, c.right - m), c.top, c.right, (c.bottom + dy).clamp(c.top + m, 1)),
+          _ => c.shift(Offset(dx.clamp(-c.left, 1 - c.right), dy.clamp(-c.top, 1 - c.bottom))),
+        };
+      case _Drag.paint:
+        final im = s.images[a.imageKey];
+        if (im == null) return;
+        final k = im.image.width / o.w;
+        final q = (g0.local(pt) + Offset(o.w / 2, o.h / 2)) * k;
+        if ((q - _stroke!.pts.last).distance > 1) _stroke!.pts.add(q);
+      case _Drag.none:
+        break;
+    }
+  }
+
   void _onDown(PointerDownEvent e) {
     if (e.buttons > 1 && e.kind == ui.PointerDeviceKind.mouse) return;
     final pt = _pt(e.localPosition), tol = 8 / s.zoom;
+    if (s.editingText != null) {
+      widget.onEndEdit();
+      _down = null;
+      return;
+    }
     _down = pt;
     _moved = false;
+    _mode = _Drag.none;
     switch (s.tool) {
       case Tool.select:
-        final sel = s.selected;
-        final turns = s.totalRot(p);
-        if (sel != null && sel.type == AType.image && s.sel!.page == p.id) {
-          final q = _toLocal(pt, sel.a, turns);
-          if ((q - Offset(sel.w, sel.h)).distance < 14 / s.zoom) {
-            _drag = sel;
-            _orig = sel.copy();
-            _resize = true;
-            _lock(true);
-            return;
-          }
+        if (_startImageDrag(pt)) {
+          _lock(true);
+          break;
         }
         final hit = hitTest(s, p, pt, tol);
         if (hit != null) {
+          if (s.sel?.annot != hit.id) s.clearImageModes();
           s.sel = (page: p.id, annot: hit.id);
           _drag = hit;
           _orig = hit.copy();
-          _resize = false;
+          _mode = _Drag.move;
           _lock(true);
           s.touch();
         } else if (s.sel != null) {
           s.sel = null;
+          s.clearImageModes();
           s.touch();
         }
       case Tool.highlight:
@@ -393,11 +607,8 @@ class _PageWidgetState extends State<PageWidget> {
     final pt = _pt(e.localPosition);
     if ((pt - _down!).distance * s.zoom > 3) _moved = true;
     if (_drag != null && _orig != null) {
-      if (_resize) {
-        final q = _toLocal(pt, _orig!.a, s.totalRot(p));
-        final nw = math.max(8.0, q.dx);
-        _drag!.w = nw;
-        _drag!.h = nw * _orig!.h / _orig!.w;
+      if (_drag!.type == AType.image && _mode != _Drag.none) {
+        _dragImage(pt);
       } else if (_moved) {
         _drag!
           ..a = _orig!.a
@@ -421,19 +632,29 @@ class _PageWidgetState extends State<PageWidget> {
   Future<void> _onUp(PointerUpEvent e) async {
     final pt = _pt(e.localPosition);
     final wasMoved = _moved;
+    if (_down == null) return;
     _down = null;
     _lock(false);
     if (_drag != null) {
-      final changed = wasMoved || _resize;
-      final a = _drag!;
+      final a = _drag!, mode = _mode;
       _drag = null;
       _orig = null;
-      _resize = false;
-      if (changed) {
+      _mode = _Drag.none;
+      if (mode == _Drag.paint) {
+        final st = _stroke;
+        _stroke = null;
+        if (st != null) await widget.onBakeStroke(a, st);
+      } else if (mode == _Drag.crop) {
+        s.touch();
+      } else if (wasMoved || mode == _Drag.resize || mode == _Drag.rotate) {
         s.commit();
       } else {
         final now = DateTime.now();
-        if (a.type == AType.text && now.difference(_lastTap).inMilliseconds < 400) await widget.onEditText(p, a);
+        if (a.type == AType.text && now.difference(_lastTap).inMilliseconds < 450) {
+          s.editingText = a.id;
+          s.selAll = false;
+          s.touch();
+        }
         _lastTap = now;
       }
       setState(() {});
@@ -472,10 +693,19 @@ class _PageWidgetState extends State<PageWidget> {
       case Tool.text:
         final hit = hitTest(s, p, pt, 6 / s.zoom);
         if (hit != null && hit.type == AType.text) {
-          await widget.onEditText(p, hit);
+          s.sel = (page: p.id, annot: hit.id);
+          s.editingText = hit.id;
+          s.selAll = false;
         } else {
-          await widget.onTextTap(p, pt);
+          final turns = s.totalRot(p);
+          final a = Annot(id: s.nextId(), type: AType.text, a: pt - _rot(Offset(0, s.fontSize * .6), -turns * math.pi / 2), text: '', size: s.fontSize,
+              font: s.font, fam: s.font, bold: s.bold, italic: s.italic, color: s.color);
+          p.annots.add(a);
+          s.sel = (page: p.id, annot: a.id);
+          s.editingText = a.id;
+          s.selAll = false;
         }
+        s.touch();
       case Tool.signature:
       case Tool.image:
         final key = s.pendingImage;
@@ -483,15 +713,13 @@ class _PageWidgetState extends State<PageWidget> {
         if (im == null) return;
         final view = s.viewSize(p);
         final w = math.min(s.pendingWidth, view.width * .8), h = w * im.image.height / im.image.width;
-        // centre the image on the tap in the reader's orientation
-        final turns = s.totalRot(p), t = -turns * math.pi / 2;
-        final half = Offset(w / 2, h / 2);
-        final rotHalf = Offset(half.dx * math.cos(t) - half.dy * math.sin(t), half.dx * math.sin(t) + half.dy * math.cos(t));
-        final a = Annot(id: s.nextId(), type: AType.image, a: pt - rotHalf, imageKey: key, w: w, h: h);
+        final turns = s.totalRot(p);
+        final a = Annot(id: s.nextId(), type: AType.image, a: pt - _rot(Offset(w / 2, h / 2), -turns * math.pi / 2), imageKey: key, origKey: key, w: w, h: h);
         p.annots.add(a);
         s.sel = (page: p.id, annot: a.id);
         s.tool = Tool.select;
         s.commit();
+        widget.onImagePlaced(a);
       default:
         break;
     }
@@ -502,6 +730,27 @@ class _PageWidgetState extends State<PageWidget> {
       s.scrollLocked = on;
       s.touch();
     }
+  }
+
+  /// The text field shown in place of a text annotation while it is being typed into.
+  Widget? _inlineEditor(double zoom) {
+    final id = s.editingText;
+    if (id == null) return null;
+    Annot? a;
+    for (final x in p.annots) {
+      if (x.id == id) a = x;
+    }
+    if (a == null) return null;
+    final turns = s.totalRot(p);
+    return Positioned(
+      left: a.a.dx * zoom,
+      top: a.a.dy * zoom,
+      child: Transform.rotate(
+        angle: -turns * math.pi / 2,
+        alignment: Alignment.topLeft,
+        child: InlineText(key: ValueKey('inline$id'), annot: a, style: annotTextStyle(a, zoom, s), selectAll: s.selAll, onDone: widget.onEndEdit),
+      ),
+    );
   }
 
   List<Widget> _formFields(double zoom) {
@@ -573,6 +822,8 @@ class _PageWidgetState extends State<PageWidget> {
     final sel = s.sel?.page == p.id ? s.sel!.annot : null;
     final editing = s.tool == Tool.edittext;
     if (editing) s.ensureLines(p);
+    final inline = _inlineEditor(zoom);
+    final imgSel = _selImage != null;
     return SizedBox(
       width: view.width * zoom,
       height: view.height * zoom,
@@ -583,7 +834,7 @@ class _PageWidgetState extends State<PageWidget> {
           child: SizedBox(
             width: base.width * zoom,
             height: base.height * zoom,
-            child: Stack(children: [
+            child: Stack(clipBehavior: Clip.none, children: [
               if (_img != null) Positioned.fill(child: RawImage(image: _img, fit: BoxFit.fill)),
               Positioned.fill(
                 child: MouseRegion(
@@ -593,24 +844,94 @@ class _PageWidgetState extends State<PageWidget> {
                           if (!identical(l, _hover)) setState(() => _hover = l);
                         }
                       : null,
-                  cursor: editing && _hover != null ? SystemMouseCursors.text : MouseCursor.defer,
+                  cursor: editing && _hover != null
+                      ? SystemMouseCursors.text
+                      : s.tool == Tool.text
+                          ? SystemMouseCursors.text
+                          : imgSel && (s.imgMode == 'paint' || s.imgMode == 'erase')
+                              ? SystemMouseCursors.precise
+                              : MouseCursor.defer,
                   child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: _onDown,
-                  onPointerMove: _onMove,
-                  onPointerUp: _onUp,
-                  onPointerCancel: (_) {
-                    _down = null;
-                    _draft = null;
-                    _drag = null;
-                    _lock(false);
-                  },
-                  child: CustomPaint(painter: OverlayPainter(s, p, zoom, sel, _draft, textLines: editing ? s.linesOf(p) : const [], hover: _hover)),
-                ),
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown: _onDown,
+                    onPointerMove: _onMove,
+                    onPointerUp: _onUp,
+                    onPointerCancel: (_) {
+                      _down = null;
+                      _draft = null;
+                      _drag = null;
+                      _stroke = null;
+                      _lock(false);
+                    },
+                    child: CustomPaint(painter: OverlayPainter(s, p, zoom, sel, _draft, textLines: editing ? s.linesOf(p) : const [], hover: _hover, stroke: _stroke)),
+                  ),
                 ),
               ),
               ..._formFields(zoom),
+              if (inline != null) inline,
             ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A borderless, auto-sizing text field drawn exactly where the text sits on the page.
+class InlineText extends StatefulWidget {
+  const InlineText({super.key, required this.annot, required this.style, required this.selectAll, required this.onDone});
+  final Annot annot;
+  final TextStyle style;
+  final bool selectAll;
+  final Future<void> Function() onDone;
+  @override
+  State<InlineText> createState() => _InlineTextState();
+}
+
+class _InlineTextState extends State<InlineText> {
+  late final TextEditingController c = TextEditingController(text: widget.annot.text);
+  final FocusNode f = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    c.selection = widget.selectAll ? TextSelection(baseOffset: 0, extentOffset: c.text.length) : TextSelection.collapsed(offset: c.text.length);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) f.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    c.dispose();
+    f.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tp = TextPainter(text: TextSpan(text: c.text.isEmpty ? 'W' : '${c.text} ', style: widget.style), textDirection: TextDirection.ltr)..layout();
+    return Focus(
+      onKeyEvent: (node, e) {
+        if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) {
+          widget.onDone();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Container(
+        decoration: BoxDecoration(border: Border.all(color: const Color(0xFFD6342C), width: 1.2)),
+        child: SizedBox(
+          width: tp.width + 6,
+          child: TextField(
+            controller: c,
+            focusNode: f,
+            style: widget.style,
+            maxLines: null,
+            cursorColor: const Color(0xFFD6342C),
+            cursorWidth: 1.5,
+            decoration: const InputDecoration.collapsed(hintText: ''),
+            onChanged: (v) => setState(() => widget.annot.text = v),
           ),
         ),
       ),

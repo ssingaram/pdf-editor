@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -133,6 +134,7 @@ class _HomeState extends State<Home> {
 
   // ---------- saving ----------
   Future<void> _save({bool saveAs = false, List<PageItem>? only, String suffix = '-edited'}) async {
+    await _endEdit();
     final list = only ?? s.pages;
     if (list.isEmpty) return;
     final hasForms = s.sources.any((x) => x.fields.isNotEmpty);
@@ -613,7 +615,8 @@ class _HomeState extends State<Home> {
     _toast('Tap the page to place the image');
   }
 
-  void _pickTool(Tool t) {
+  Future<void> _pickTool(Tool t) async {
+    await _endEdit();
     if (t == Tool.signature) {
       _signature();
     } else if (t == Tool.image) {
@@ -661,16 +664,61 @@ class _HomeState extends State<Home> {
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
     t.link = wo.id;
     p.annots.addAll([wo, t]);
+    _editOrig[t.id] = text;
     s.sel = (page: p.id, annot: t.id);
+    s.editingText = t.id;
+    s.selAll = true;
     s.touch();
-    final changed = await _textDialog(p, edit: t);
-    // Cancelled: remove the cover and the text again.
-    if (!changed || !p.annots.any((x) => x.id == t.id)) {
-      p.annots.removeWhere((x) => x.id == t.id || x.id == wo.id);
-      s.sel = null;
-      s.touch();
-    }
   }
+
+  final Map<int, String> _editOrig = {}; // original text of lines being edited in place
+
+  /// Finish typing into the inline text field (click elsewhere, Esc, tool change, save).
+  Future<void> _endEdit() async {
+    final id = s.editingText;
+    if (id == null) return;
+    s.editingText = null;
+    s.selAll = false;
+    PageItem? pg;
+    Annot? a;
+    for (final p in s.pages) {
+      for (final x in p.annots) {
+        if (x.id == id) {
+          pg = p;
+          a = x;
+        }
+      }
+    }
+    if (pg == null || a == null) return s.touch();
+    final orig = _editOrig.remove(id);
+    final link = a.link;
+    if (a.text.trim().isEmpty || (orig != null && orig == a.text && !_styleChanged.remove(id))) {
+      // nothing typed / unchanged existing text: remove the cover again
+      pg.annots.removeWhere((x) => x.id == id || (link != null && x.id == link && (orig != null || a!.text.trim().isEmpty)));
+      if (s.sel?.annot == id) s.sel = null;
+      if (orig == null && a.text.trim().isEmpty) {
+        s.touch();
+      } else {
+        s.touch();
+      }
+      return;
+    }
+    _styleChanged.remove(id);
+    if (a.font == 'doc') {
+      final df = s.docFontByKey(a.docFont);
+      if (df != null) {
+        final miss = df.missing(a.text);
+        final was = a.fallback;
+        a.fallback = miss.isNotEmpty || !df.usable;
+        if (a.fallback && !was) {
+          _toast('The PDF’s font “${df.name}” doesn’t contain ${miss.take(8).join(' ')} — this text now uses ${{'serif': 'Times', 'mono': 'Courier'}[a.fam] ?? 'Helvetica'}, sized to match');
+        }
+      }
+    }
+    s.commit();
+  }
+
+  final Set<int> _styleChanged = {};
 
   String _fontKey(int src, DocFont f) {
     final fonts = s.docFonts[src] ?? const {};
@@ -984,29 +1032,7 @@ class _HomeState extends State<Home> {
       s.commit();
       a = na;
     });
-    final made = a;
-    if (made != null) await _editImage(made);
-  }
-
-  Future<void> _editImage(Annot a) async {
-    final orig = s.images[a.origKey ?? a.imageKey];
-    if (orig == null) return;
-    final r = await showDialog<(ImgParams, double)>(
-        context: context, builder: (c) => ImageEditor(original: orig.image, params: a.ip ?? ImgParams(), opacity: a.opacity));
-    if (r == null) return;
-    final (params, opacity) = r;
-    await _run('Applying…', () async {
-      final origKey = a.origKey ?? a.imageKey!;
-      final key = params.isIdentity ? origKey : await _addImage(await applyParams(orig.bytes, params));
-      final im = s.images[key]!.image;
-      a
-        ..origKey = origKey
-        ..imageKey = key
-        ..ip = params
-        ..opacity = opacity
-        ..h = a.w * im.height / im.width;
-      s.commit();
-    });
+    if (a != null) s.clearImageModes();
   }
 
   Future<void> _replaceImage(Annot a) async {
@@ -1106,92 +1132,483 @@ class _HomeState extends State<Home> {
 
   Widget _propsBar() {
     final a = s.selected;
-    final kind = a?.type;
     final t = s.tool;
-    final showColor = kind != null ? kind != AType.image : const [Tool.text, Tool.highlight, Tool.pen, Tool.rect, Tool.line].contains(t);
-    final showWidth = kind != null ? const [AType.pen, AType.rect, AType.line].contains(kind) : const [Tool.pen, Tool.rect, Tool.line].contains(t);
-    final isHl = kind == AType.highlight || (kind == null && t == Tool.highlight);
-    final cur = a?.color ?? (isHl ? s.hlColor : s.color);
-    void setColor(Color c) {
-      if (a != null) {
-        a.color = c;
-        s.commit();
-      } else if (isHl) {
-        s.hlColor = c;
-        s.touch();
+    final kind = a?.type;
+    final children = <Widget>[];
+    void gap([double w = 8]) => children.add(SizedBox(width: w));
+    Widget btn(IconData i, String tip, VoidCallback? on, {bool active = false}) => IconButton(
+        tooltip: tip,
+        isSelected: active,
+        style: IconButton.styleFrom(backgroundColor: active ? accent.withValues(alpha: .14) : null, foregroundColor: active ? accent : null),
+        onPressed: on,
+        icon: Icon(i, size: 21));
+
+    if (kind == AType.image) {
+      // ---- in-place image tools ----
+      final mode = s.imgMode;
+      if (mode == 'crop') {
+        children.addAll([
+          const Text('Drag the corners to crop'),
+          gapW(12),
+          FilledButton.icon(style: FilledButton.styleFrom(backgroundColor: accent), onPressed: () => _applyCrop(a!), icon: const Icon(Icons.check), label: const Text('Apply crop')),
+          gapW(6),
+          TextButton(onPressed: () => setState(() => s.clearImageModes()), child: const Text('Cancel')),
+        ]);
       } else {
-        s.color = c;
-        s.touch();
+        children.addAll([
+          btn(Icons.crop, 'Crop', () => setState(() {
+                s.clearImageModes();
+                s.imgMode = 'crop';
+              })),
+          btn(Icons.rotate_left, 'Rotate left 90°', () => _imgOp(a!, 'rot90', {'turns': 3})),
+          btn(Icons.rotate_right, 'Rotate right 90°', () => _imgOp(a!, 'rot90', {'turns': 1})),
+          btn(Icons.flip, 'Flip horizontal', () => _imgOp(a!, 'flipH')),
+          btn(Icons.flip, 'Flip vertical', () => _imgOp(a!, 'flipV')),
+          const VerticalDivider(width: 14, indent: 10, endIndent: 10),
+          btn(Icons.tune, 'Adjust colours', () => setState(() => _openPanel('adjust')), active: s.panel == 'adjust'),
+          btn(Icons.auto_awesome, 'Effects, background & frame', () => setState(() => _openPanel('effects')), active: s.panel == 'effects'),
+          btn(Icons.brush, 'Paint on the image', () => setState(() => s.imgMode = mode == 'paint' ? '' : 'paint'), active: mode == 'paint'),
+          btn(Icons.auto_fix_normal, 'Eraser (makes pixels transparent)', () => setState(() => s.imgMode = mode == 'erase' ? '' : 'erase'), active: mode == 'erase'),
+        ]);
+        if (mode == 'paint' || mode == 'erase') {
+          if (mode == 'paint') children.addAll(_swatches(s.brushColor, (c) => setState(() => s.brushColor = c)).expand((w) => [w, const SizedBox(width: 5)]));
+          children.addAll([
+            const Text('  Size'),
+            SizedBox(width: 120, child: Slider(value: s.brushSize.clamp(1, 60), min: 1, max: 60, activeColor: accent, onChanged: (v) => setState(() => s.brushSize = v))),
+          ]);
+        }
+        children.addAll([
+          const VerticalDivider(width: 14, indent: 10, endIndent: 10),
+          const Text('Opacity'),
+          SizedBox(
+              width: 110,
+              child: Slider(
+                  value: a!.opacity.clamp(.05, 1),
+                  min: .05,
+                  max: 1,
+                  activeColor: accent,
+                  onChanged: (v) {
+                    a.opacity = v;
+                    s.touch();
+                  },
+                  onChangeEnd: (_) => s.commit())),
+          btn(Icons.swap_horiz, 'Replace image', () => _replaceImage(a)),
+          btn(Icons.download_outlined, 'Save image as file', () => _saveImage(a)),
+          btn(Icons.settings_backup_restore, 'Revert to original', a.origKey != null && a.origKey != a.imageKey ? () => _revertImage(a) : null),
+          btn(Icons.delete_outline, 'Delete', _deleteSel),
+          gap(10),
+          Text('Drag to move · corners resize · top dot rotates', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        ]);
+      }
+    } else if (kind == AType.text || t == Tool.text) {
+      // ---- text style, applied live (also while typing) ----
+      final docF = s.docFontByKey(a?.docFont);
+      var font = a?.font ?? s.font;
+      if (font == 'doc' && docF == null) font = a?.fam ?? 'sans';
+      void setT(void Function(Annot x) f, void Function() def) {
+        if (a != null) {
+          f(a);
+          _styleChanged.add(a.id);
+          if (s.editingText == a.id) {
+            s.touch();
+          } else {
+            s.commit();
+          }
+        } else {
+          def();
+          s.touch();
+        }
+      }
+
+      children.addAll([
+        DropdownButton<String>(
+          value: font,
+          underline: const SizedBox(),
+          items: [
+            if (docF != null) DropdownMenuItem(value: 'doc', child: Text('${docF.name} (from PDF)')),
+            const DropdownMenuItem(value: 'sans', child: Text('Helvetica')),
+            const DropdownMenuItem(value: 'serif', child: Text('Times')),
+            const DropdownMenuItem(value: 'mono', child: Text('Courier')),
+          ],
+          onChanged: (v) => setT((x) {
+            if (v != 'doc' && x.font != v) x.lsStd = 0;
+            x.font = v ?? x.font;
+            if (v == 'doc' && docF != null) x.fallback = docF.missing(x.text).isNotEmpty;
+          }, () => s.font = v ?? s.font),
+        ),
+        gap(),
+        SizedBox(
+          width: 64,
+          child: TextField(
+            key: ValueKey('size${a?.id}'),
+            controller: TextEditingController(text: (a?.size ?? s.fontSize).toStringAsFixed((a?.size ?? s.fontSize) % 1 == 0 ? 0 : 1)),
+            decoration: const InputDecoration(isDense: true, labelText: 'Size', border: OutlineInputBorder()),
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onSubmitted: (v) {
+              final n = double.tryParse(v);
+              if (n == null || n < 4 || n > 300) return;
+              setT((x) => x.size = n, () => s.fontSize = n);
+            },
+          ),
+        ),
+        gap(),
+        btn(Icons.format_bold, 'Bold', a != null && a.font == 'doc' && !a.fallback ? null : () => setT((x) => x.bold = !x.bold, () => s.bold = !s.bold),
+            active: a?.bold ?? s.bold),
+        btn(Icons.format_italic, 'Italic', a != null && a.font == 'doc' && !a.fallback ? null : () => setT((x) => x.italic = !x.italic, () => s.italic = !s.italic),
+            active: a?.italic ?? s.italic),
+        gap(),
+        ..._swatches(a?.color ?? s.color, (c) => setT((x) => x.color = c, () => s.color = c)).expand((w) => [w, const SizedBox(width: 5)]),
+        if (a != null) ...[gap(), btn(Icons.delete_outline, 'Delete', _deleteSel)],
+        gap(12),
+        if (a != null && a.font == 'doc')
+          Text(a.fallback ? 'PDF font lacks some characters — width-matched standard font' : 'Using the document’s own font',
+              style: TextStyle(color: a.fallback ? accent : Theme.of(context).colorScheme.onSurfaceVariant))
+        else
+          Text(s.editingText != null ? 'Typing on the page · click elsewhere or press Esc to finish' : 'Click on the page to type · double-click text to edit it',
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+      ]);
+    } else {
+      // ---- shapes / other tools ----
+      final showColor = kind != null ? true : const [Tool.highlight, Tool.pen, Tool.rect, Tool.line].contains(t);
+      final showWidth = kind != null ? const [AType.pen, AType.rect, AType.line].contains(kind) : const [Tool.pen, Tool.rect, Tool.line].contains(t);
+      final isHl = kind == AType.highlight || (kind == null && t == Tool.highlight);
+      final cur = a?.color ?? (isHl ? s.hlColor : s.color);
+      void setColor(Color c) {
+        if (a != null) {
+          a.color = c;
+          s.commit();
+        } else if (isHl) {
+          s.hlColor = c;
+          s.touch();
+        } else {
+          s.color = c;
+          s.touch();
+        }
+      }
+
+      if (s.hasDoc && showColor) {
+        children.addAll(_swatches(cur, setColor, colors: isHl ? const [Color(0xFFFFD400), Color(0xFF7EE07E), Color(0xFF7CC8FF), Color(0xFFFF9ECF)] : null)
+            .expand((w) => [w, const SizedBox(width: 6)]));
+      }
+      if (s.hasDoc && showWidth) {
+        children.addAll([
+          gapW(8),
+          const Text('Width'),
+          SizedBox(
+              width: 140,
+              child: Slider(
+                  value: (a?.width ?? s.strokeWidth).clamp(.5, 12),
+                  min: .5,
+                  max: 12,
+                  activeColor: accent,
+                  onChanged: (v) {
+                    if (a != null) {
+                      a.width = v;
+                    } else {
+                      s.strokeWidth = v;
+                    }
+                    s.touch();
+                  },
+                  onChangeEnd: (_) {
+                    if (a != null) s.commit();
+                  })),
+        ]);
+      }
+      if (a != null) children.add(TextButton.icon(onPressed: _deleteSel, icon: const Icon(Icons.delete_outline), label: const Text('Delete')));
+      if (t == Tool.signature) children.add(TextButton(onPressed: _signature, child: const Text('Change signature')));
+      if (t == Tool.image) children.add(TextButton(onPressed: _pickImage, child: const Text('Choose another image')));
+      final hint = a != null
+          ? 'Drag to move'
+          : const {
+              Tool.select: 'Click an item to select it · click a picture to edit it in place · type into form fields',
+              Tool.edittext: 'Click any line of text in the PDF and type',
+              Tool.highlight: 'Drag over the area to highlight',
+              Tool.pen: 'Draw freely on the page',
+              Tool.rect: 'Drag to draw a box',
+              Tool.line: 'Drag to draw a line',
+              Tool.whiteout: 'Drag to cover content with white',
+              Tool.signature: 'Click the page to place your signature',
+              Tool.image: 'Click the page to place the image',
+              Tool.ocr: 'Drag around the text you want to recognise',
+              Tool.imgarea: 'Drag around a picture in the PDF to edit, replace or save it',
+            }[t];
+      if (s.hasDoc && hint != null) {
+        gap(16);
+        children.add(Text(hint, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)));
       }
     }
-
-    final hint = a != null
-        ? (a.type == AType.text ? 'Drag to move · double-click to edit' : a.type == AType.image ? 'Drag to move · drag the dot to resize' : 'Drag to move')
-        : const {
-            Tool.select: 'Tap an item to select it, or type into form fields',
-            Tool.edittext: 'Tap any line of text in the PDF to change it',
-            Tool.ocr: 'Drag around the text you want to recognise',
-            Tool.imgarea: 'Drag around a picture in the PDF to edit, replace or save it',
-            Tool.text: 'Tap where the text should go',
-            Tool.highlight: 'Drag over the area to highlight',
-            Tool.pen: 'Draw freely on the page',
-            Tool.rect: 'Drag to draw a box',
-            Tool.line: 'Drag to draw a line',
-            Tool.whiteout: 'Drag to cover content with white',
-            Tool.signature: 'Tap the page to place your signature',
-            Tool.image: 'Tap the page to place the image',
-          }[t]!;
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      child: SizedBox(
-        height: 48,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(children: [
-            if (s.hasDoc && showColor) ...[
-              ..._swatches(cur, setColor, colors: isHl ? const [Color(0xFFFFD400), Color(0xFF7EE07E), Color(0xFF7CC8FF), Color(0xFFFF9ECF)] : null).expand((w) => [w, const SizedBox(width: 6)]),
-            ],
-            if (s.hasDoc && showWidth) ...[
-              const SizedBox(width: 8),
-              const Text('Width'),
-              SizedBox(
-                  width: 140,
-                  child: Slider(
-                      value: (a?.width ?? s.strokeWidth).clamp(.5, 12),
-                      min: .5,
-                      max: 12,
-                      activeColor: accent,
-                      onChanged: (v) {
-                        if (a != null) {
-                          a.width = v;
-                        } else {
-                          s.strokeWidth = v;
-                        }
-                        s.touch();
-                      },
-                      onChangeEnd: (_) {
-                        if (a != null) s.commit();
-                      })),
-            ],
-            if (a != null && a.type == AType.image) ...[
-              TextButton.icon(onPressed: () => _editImage(a), icon: const Icon(Icons.tune), label: const Text('Edit image')),
-              TextButton.icon(onPressed: () => _replaceImage(a), icon: const Icon(Icons.swap_horiz), label: const Text('Replace')),
-              TextButton.icon(onPressed: () => _saveImage(a), icon: const Icon(Icons.download_outlined), label: const Text('Save image')),
-            ],
-            if (a != null && a.type == AType.text)
-              TextButton.icon(
-                  onPressed: () => _textDialog(s.pageById(s.sel!.page)!, edit: a), icon: const Icon(Icons.edit_outlined), label: const Text('Edit')),
-            if (a != null) TextButton.icon(onPressed: s.deleteSelected, icon: const Icon(Icons.delete_outline), label: const Text('Delete')),
-            if (t == Tool.signature) TextButton(onPressed: _signature, child: const Text('Change signature')),
-            if (t == Tool.image) TextButton(onPressed: _pickImage, child: const Text('Choose another image')),
-            const SizedBox(width: 16),
-            if (s.hasDoc) Text(hint, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-          ]),
+    return TextFieldTapRegion(
+      child: Material(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        child: SizedBox(
+          height: 52,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(children: children),
+          ),
         ),
       ),
     );
   }
+
+  Widget gapW(double w) => SizedBox(width: w);
+
+  void _deleteSel() {
+    final a = s.selected;
+    if (a != null) _editOrig.remove(a.id);
+    s.editingText = null;
+    s.clearImageModes();
+    s.deleteSelected();
+  }
+
+  // ---------- in-place image editing ----------
+  PageItem? get _selPage => s.sel == null ? null : s.pageById(s.sel!.page);
+
+  Offset _uToPage(Offset v, int turns) {
+    final t = -turns * math.pi / 2;
+    return Offset(v.dx * math.cos(t) - v.dy * math.sin(t), v.dx * math.sin(t) + v.dy * math.cos(t));
+  }
+
+  /// Keep the picture's centre where it is while its size changes.
+  void _resizeAroundCentre(Annot a, double nw, double nh) {
+    final turns = s.totalRot(_selPage!);
+    final c = a.a + _uToPage(Offset(a.w / 2, a.h / 2), turns);
+    a
+      ..w = nw
+      ..h = nh
+      ..a = c - _uToPage(Offset(nw / 2, nh / 2), turns);
+  }
+
+  Future<void> _setImage(Annot a, Uint8List bytes, {bool keepWidth = true}) async {
+    final key = await _addImage(bytes);
+    final im = s.images[key]!.image;
+    a.origKey ??= a.imageKey;
+    a.imageKey = key;
+    final nh = a.w * im.height / im.width;
+    _resizeAroundCentre(a, a.w, nh);
+  }
+
+  Future<void> _imgOp(Annot a, String op, [Map<String, dynamic> extra = const {}]) async {
+    final im = s.images[a.imageKey];
+    if (im == null) return;
+    await _run('Working…', () async {
+      final bytes = await runOp(im.bytes, op, extra);
+      if (op == 'rot90') {
+        final key = await _addImage(bytes);
+        a.origKey ??= a.imageKey;
+        a.imageKey = key;
+        _resizeAroundCentre(a, a.h, a.w);
+      } else if (op == 'border') {
+        final key = await _addImage(bytes);
+        final n = s.images[key]!.image;
+        a.origKey ??= a.imageKey;
+        a.imageKey = key;
+        final k = a.w / im.image.width;
+        _resizeAroundCentre(a, n.width * k, n.height * k);
+      } else {
+        await _setImage(a, bytes);
+      }
+      s.preview = null;
+      s.previewFor = null;
+      s.commit();
+    });
+  }
+
+  Future<void> _applyCrop(Annot a) async {
+    final c = s.crop, im = s.images[a.imageKey];
+    if (im == null) return;
+    await _run('Cropping…', () async {
+      final bytes = await runOp(im.bytes, 'crop', {'l': c.left, 't': c.top, 'r': c.right, 'b': c.bottom});
+      final key = await _addImage(bytes);
+      final turns = s.totalRot(_selPage!);
+      final nw = (c.right - c.left) * a.w, nh = (c.bottom - c.top) * a.h;
+      final off = Offset(((c.left + c.right) / 2 - .5) * a.w, ((c.top + c.bottom) / 2 - .5) * a.h);
+      final ca = math.cos(a.angle), sa = math.sin(a.angle);
+      final centreU = Offset(a.w / 2, a.h / 2) + Offset(off.dx * ca - off.dy * sa, off.dx * sa + off.dy * ca);
+      a
+        ..origKey ??= a.imageKey
+        ..imageKey = key
+        ..a = a.a + _uToPage(centreU - Offset(nw / 2, nh / 2), turns)
+        ..w = nw
+        ..h = nh;
+      s.clearImageModes();
+      s.commit();
+    });
+  }
+
+  Future<void> _bakeStroke(Annot a, Stroke st) async {
+    final im = s.images[a.imageKey];
+    if (im == null) return;
+    final bytes = await bakeStrokes(im.image, [st]);
+    final key = await _addImage(bytes);
+    a.origKey ??= a.imageKey;
+    a.imageKey = key;
+    s.commit();
+  }
+
+  Future<void> _revertImage(Annot a) async {
+    final o = s.images[a.origKey];
+    if (o == null) return;
+    a
+      ..imageKey = a.origKey
+      ..angle = 0;
+    _resizeAroundCentre(a, a.w, a.w * o.image.height / o.image.width);
+    s.clearImageModes();
+    s.commit();
+  }
+
+  void _openPanel(String p) {
+    if (s.panel == p) {
+      s.clearImageModes();
+      return;
+    }
+    s.clearImageModes();
+    s.panel = p;
+  }
+
+  Timer? _previewTimer;
+  Uint8List? _previewSrc;
+  String? _previewSrcKey;
+
+  void _schedulePreview(Annot a) {
+    _previewTimer?.cancel();
+    _previewTimer = Timer(const Duration(milliseconds: 220), () async {
+      final im = s.images[a.imageKey], fx = s.effect;
+      if (im == null || fx == null) return;
+      if (_previewSrcKey != a.imageKey) {
+        _previewSrc = await previewBytes(im.image);
+        _previewSrcKey = a.imageKey;
+      }
+      try {
+        final out = await runOp(_previewSrc!, 'effect', {'name': fx, 'amount': s.effectAmount});
+        final codec = await ui.instantiateImageCodec(out);
+        final frame = await codec.getNextFrame();
+        if (s.effect != fx) return;
+        s.preview = frame.image;
+        s.previewFor = a.id;
+        s.touch();
+      } catch (e) {
+        _toast('Effect failed: $e');
+      }
+    });
+  }
+
+  Widget _imagePanel() {
+    final a = s.selected!;
+    final scheme = Theme.of(context).colorScheme;
+    Widget slider(String label, double v, double min, double max, void Function(double) on, {String Function(double)? fmt}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(children: [
+            SizedBox(width: 82, child: Text(label, style: const TextStyle(fontSize: 13))),
+            Expanded(child: Slider(value: v.clamp(min, max), min: min, max: max, activeColor: accent, onChanged: (x) => setState(() => on(x)))),
+            SizedBox(width: 40, child: Text(fmt?.call(v) ?? '${(v * 100).round()}', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12))),
+          ]),
+        );
+    final List<Widget> body;
+    if (s.panel == 'adjust') {
+      final ad = s.adjust;
+      void upd(void Function() f) {
+        f();
+        s.touch();
+      }
+
+      body = [
+        slider('Brightness', ad.brightness, -.5, .5, (v) => upd(() => ad.brightness = v)),
+        slider('Contrast', ad.contrast, -.6, 1, (v) => upd(() => ad.contrast = v)),
+        slider('Exposure', ad.exposure, -1, 1, (v) => upd(() => ad.exposure = v)),
+        slider('Saturation', ad.saturation, -1, 1, (v) => upd(() => ad.saturation = v)),
+        slider('Hue', ad.hue, -180, 180, (v) => upd(() => ad.hue = v), fmt: (v) => '${v.round()}°'),
+        slider('Warmth', ad.warmth, -1, 1, (v) => upd(() => ad.warmth = v)),
+        slider('Tint', ad.tint, -1, 1, (v) => upd(() => ad.tint = v)),
+        const SizedBox(height: 8),
+        Row(children: [
+          TextButton(onPressed: () => upd(ad.reset), child: const Text('Reset')),
+          const Spacer(),
+          TextButton(onPressed: () => setState(s.clearImageModes), child: const Text('Cancel')),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: accent),
+              onPressed: ad.neutral
+                  ? null
+                  : () async {
+                      final m = ad.matrix();
+                      s.clearImageModes();
+                      await _imgOp(a, 'matrix', {'m': m});
+                    },
+              child: const Text('Apply')),
+        ]),
+      ];
+    } else {
+      final fx = s.effect;
+      final hasAmount = effects.any((e) => e.$1 == fx && e.$3);
+      body = [
+        const Text('Effects', style: TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final (id, label, _) in effects)
+            ChoiceChip(
+                label: Text(label),
+                selected: fx == id,
+                onSelected: (_) {
+                  setState(() => s.effect = id);
+                  _schedulePreview(a);
+                }),
+        ]),
+        if (hasAmount) slider('Strength', s.effectAmount, .05, 1, (v) {
+          s.effectAmount = v;
+          _schedulePreview(a);
+        }),
+        Row(children: [
+          const Spacer(),
+          TextButton(
+              onPressed: () => setState(() {
+                    s.effect = null;
+                    s.preview = null;
+                  }),
+              child: const Text('Clear')),
+          FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: accent),
+              onPressed: fx == null ? null : () => _imgOp(a, 'effect', {'name': fx, 'amount': s.effectAmount}).then((_) => setState(() => s.effect = null)),
+              child: const Text('Apply effect')),
+        ]),
+        const Divider(height: 24),
+        const Text('Background & frame', style: TextStyle(fontWeight: FontWeight.w600)),
+        slider('Tolerance', _bgTol, 5, 120, (v) => _bgTol = v, fmt: (v) => '${v.round()}'),
+        Align(alignment: Alignment.centerRight, child: OutlinedButton.icon(onPressed: () => _imgOp(a, 'bgremove', {'tolerance': _bgTol}), icon: const Icon(Icons.layers_clear), label: const Text('Remove background'))),
+        slider('Corners', _corner, .02, 1, (v) => _corner = v),
+        Align(alignment: Alignment.centerRight, child: OutlinedButton.icon(onPressed: () => _imgOp(a, 'corners', {'amount': _corner}), icon: const Icon(Icons.rounded_corner), label: const Text('Round corners'))),
+        slider('Border', _borderW, 1, 60, (v) => _borderW = v, fmt: (v) => '${v.round()} px'),
+        Row(children: [
+          ..._swatches(_borderC, (c) => setState(() => _borderC = c)).map((w) => Padding(padding: const EdgeInsets.only(right: 4), child: w)),
+          const Spacer(),
+          OutlinedButton(onPressed: () => _imgOp(a, 'border', {'width': _borderW.round(), 'color': _borderC.toARGB32()}), child: const Text('Add border')),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          const Text('Scale pixels'),
+          const Spacer(),
+          TextButton(onPressed: () => _imgOp(a, 'resize', {'scale': .5}), child: const Text('50%')),
+          TextButton(onPressed: () => _imgOp(a, 'resize', {'scale': 2.0}), child: const Text('200%')),
+        ]),
+      ];
+    }
+    return Container(
+      color: scheme.surface,
+      child: Column(children: [
+        ListTile(
+          dense: true,
+          title: Text(s.panel == 'adjust' ? 'Adjust colours' : 'Effects', style: const TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: Text(s.panel == 'adjust' ? 'Live preview on the page' : 'Pick an effect to preview it on the page'),
+          trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(s.clearImageModes)),
+        ),
+        const Divider(height: 1),
+        Expanded(child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(14, 8, 14, 14), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: body))),
+      ]),
+    );
+  }
+
+  double _bgTol = 40, _corner = .15, _borderW = 8;
+  Color _borderC = Colors.white;
 
   Widget _sidebar() {
     Widget btn(String k, IconData i, String tip) => IconButton(tooltip: tip, onPressed: s.hasDoc || k == 'merge' ? () => _pageAction(k) : null, icon: Icon(i, size: 20));
@@ -1316,8 +1733,9 @@ class _HomeState extends State<Home> {
                     key: ValueKey(s.pages[i].id),
                     s: s,
                     page: s.pages[i],
-                    onTextTap: (p, at) => _textDialog(p, at: at),
-                    onEditText: (p, a) => _textDialog(p, edit: a),
+                    onEndEdit: _endEdit,
+                    onBakeStroke: _bakeStroke,
+                    onImagePlaced: (a) => s.clearImageModes(),
                     onEditExisting: _editExisting,
                     onOcrArea: _ocrArea,
                     onImageArea: _imageArea,
@@ -1342,6 +1760,8 @@ class _HomeState extends State<Home> {
           if (wide && _sideOpen && s.hasDoc) ...[_sidebar(), const VerticalDivider(width: 1)],
           Expanded(
             child: Stack(children: [
+              if (s.panel != null && s.selected?.type == AType.image && !wide)
+                Positioned(left: 0, right: 0, bottom: 0, height: 300, child: Material(elevation: 8, child: _imagePanel())),
               Positioned.fill(child: ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: .5), child: _viewer())),
               if (s.hasDoc)
                 Positioned(
@@ -1355,6 +1775,7 @@ class _HomeState extends State<Home> {
                 ),
             ]),
           ),
+          if (s.panel != null && s.selected?.type == AType.image && wide) ...[const VerticalDivider(width: 1), SizedBox(width: 300, child: _imagePanel())],
         ]),
       ),
     ]);
@@ -1364,12 +1785,12 @@ class _HomeState extends State<Home> {
         const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () => s.hasDoc ? _save() : null,
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _pickOpen,
         const SingleActivator(LogicalKeyboardKey.keyO, meta: true): _pickOpen,
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): s.undo,
-        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): s.undo,
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () => s.editingText == null ? s.undo() : null,
+        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () => s.editingText == null ? s.undo() : null,
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): s.redo,
         const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true): s.redo,
-        const SingleActivator(LogicalKeyboardKey.delete): s.deleteSelected,
-        const SingleActivator(LogicalKeyboardKey.backspace): s.deleteSelected,
+        const SingleActivator(LogicalKeyboardKey.delete): () => s.editingText == null ? _deleteSel() : null,
+        const SingleActivator(LogicalKeyboardKey.backspace): () => s.editingText == null ? _deleteSel() : null,
         const SingleActivator(LogicalKeyboardKey.escape): () => s.setTool(Tool.select),
       },
       child: Focus(
