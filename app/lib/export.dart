@@ -118,6 +118,7 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
         final im = s.images[a.imageKey];
         if (im == null) break;
         g.save();
+        if (a.opacity < 1) g.setTransparency(a.opacity.clamp(0.0, 1.0));
         g.translateTransform(a.a.dx, a.a.dy);
         if (turns != 0) g.rotateTransform(-90.0 * turns);
         g.drawImage(sf.PdfBitmap(im.bytes), Rect.fromLTWH(0, 0, a.w, a.h));

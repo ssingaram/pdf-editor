@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'export.dart';
 import 'fonts.dart';
+import 'image_edit.dart';
 import 'ocr.dart';
 import 'page_view.dart';
 import 'state.dart';
@@ -958,6 +959,89 @@ class _HomeState extends State<Home> {
             ));
   }
 
+  // ---------- image editing ----------
+  Future<String> _addImage(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    final key = 'img${s.nextId()}';
+    s.images[key] = ImgData(bytes, frame.image);
+    return key;
+  }
+
+  Future<void> _imageArea(PageItem p, Rect area) async {
+    if (p.src < 0) return;
+    if (s.totalRot(p) != 0) return _toast('Rotate the page back to upright to edit its pictures');
+    Annot? a;
+    await _run('Capturing picture…', () async {
+      final (png, k) = await renderPagePng(s, p, longSide: 3300);
+      final crop = await cropPng(png, Rect.fromLTRB(area.left * k, area.top * k, area.right * k, area.bottom * k));
+      final key = await _addImage(crop);
+      final wo = Annot(id: s.nextId(), type: AType.whiteout, a: area.topLeft, b: area.bottomRight, color: Colors.white);
+      final na = Annot(id: s.nextId(), type: AType.image, a: area.topLeft, w: area.width, h: area.height, imageKey: key, origKey: key, link: wo.id);
+      p.annots.addAll([wo, na]);
+      s.sel = (page: p.id, annot: na.id);
+      s.tool = Tool.select;
+      s.commit();
+      a = na;
+    });
+    final made = a;
+    if (made != null) await _editImage(made);
+  }
+
+  Future<void> _editImage(Annot a) async {
+    final orig = s.images[a.origKey ?? a.imageKey];
+    if (orig == null) return;
+    final r = await showDialog<(ImgParams, double)>(
+        context: context, builder: (c) => ImageEditor(original: orig.image, params: a.ip ?? ImgParams(), opacity: a.opacity));
+    if (r == null) return;
+    final (params, opacity) = r;
+    await _run('Applying…', () async {
+      final origKey = a.origKey ?? a.imageKey!;
+      final key = params.isIdentity ? origKey : await _addImage(await applyParams(orig.bytes, params));
+      final im = s.images[key]!.image;
+      a
+        ..origKey = origKey
+        ..imageKey = key
+        ..ip = params
+        ..opacity = opacity
+        ..h = a.w * im.height / im.width;
+      s.commit();
+    });
+  }
+
+  Future<void> _replaceImage(Annot a) async {
+    final f = await FilePicker.pickFile(type: FileType.image);
+    if (f == null) return;
+    var bytes = await f.readAsBytes();
+    final isPng = bytes.length > 4 && bytes[0] == 0x89 && bytes[1] == 0x50, isJpg = bytes.length > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+    if (!isPng && !isJpg) {
+      final decoded = img.decodeImage(bytes);
+      if (decoded == null) return _toast('Unsupported image');
+      bytes = Uint8List.fromList(img.encodePng(decoded));
+    }
+    final key = await _addImage(bytes);
+    final im = s.images[key]!.image;
+    a
+      ..imageKey = key
+      ..origKey = key
+      ..ip = null
+      ..h = a.w * im.height / im.width;
+    s.commit();
+  }
+
+  Future<void> _saveImage(Annot a) async {
+    final im = s.images[a.imageKey];
+    if (im == null) return;
+    final jpg = im.bytes.length > 3 && im.bytes[0] == 0xFF && im.bytes[1] == 0xD8;
+    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final uri = await FilePicker.saveFile(dialogTitle: 'Save image', fileName: '$base-image.${jpg ? 'jpg' : 'png'}', bytes: im.bytes, mimeType: jpg ? 'image/jpeg' : 'image/png');
+    if (uri != null && uri.scheme == 'file') {
+      final f = File(uri.toFilePath());
+      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(im.bytes, flush: true);
+    }
+    if (uri != null) _toast('Image saved');
+  }
+
   // ---------- UI ----------
   static const _tools = [
     (Tool.select, Icons.near_me_outlined, 'Select, move & fill forms (V)'),
@@ -969,7 +1053,8 @@ class _HomeState extends State<Home> {
     (Tool.line, Icons.horizontal_rule, 'Line (L)'),
     (Tool.whiteout, Icons.format_color_reset_outlined, 'Whiteout (W)'),
     (Tool.signature, Icons.draw_outlined, 'Signature (S)'),
-    (Tool.image, Icons.image_outlined, 'Image (I)'),
+    (Tool.image, Icons.image_outlined, 'Insert image (I)'),
+    (Tool.imgarea, Icons.photo_size_select_large, 'Edit a picture in the PDF (P)'),
     (Tool.ocr, Icons.document_scanner_outlined, 'OCR an area (O)'),
   ];
 
@@ -1046,6 +1131,7 @@ class _HomeState extends State<Home> {
             Tool.select: 'Tap an item to select it, or type into form fields',
             Tool.edittext: 'Tap any line of text in the PDF to change it',
             Tool.ocr: 'Drag around the text you want to recognise',
+            Tool.imgarea: 'Drag around a picture in the PDF to edit, replace or save it',
             Tool.text: 'Tap where the text should go',
             Tool.highlight: 'Drag over the area to highlight',
             Tool.pen: 'Draw freely on the page',
@@ -1087,6 +1173,11 @@ class _HomeState extends State<Home> {
                       onChangeEnd: (_) {
                         if (a != null) s.commit();
                       })),
+            ],
+            if (a != null && a.type == AType.image) ...[
+              TextButton.icon(onPressed: () => _editImage(a), icon: const Icon(Icons.tune), label: const Text('Edit image')),
+              TextButton.icon(onPressed: () => _replaceImage(a), icon: const Icon(Icons.swap_horiz), label: const Text('Replace')),
+              TextButton.icon(onPressed: () => _saveImage(a), icon: const Icon(Icons.download_outlined), label: const Text('Save image')),
             ],
             if (a != null && a.type == AType.text)
               TextButton.icon(
@@ -1229,6 +1320,7 @@ class _HomeState extends State<Home> {
                     onEditText: (p, a) => _textDialog(p, edit: a),
                     onEditExisting: _editExisting,
                     onOcrArea: _ocrArea,
+                    onImageArea: _imageArea,
                   ),
                 ),
               ),

@@ -199,7 +199,7 @@ class OverlayPainter extends CustomPainter {
             final im = s.images[a.imageKey];
             sz = Size(a.w, a.h);
             if (im != null) {
-              paintImage(canvas: canvas, rect: Offset.zero & sz, image: im.image, filterQuality: FilterQuality.medium);
+              paintImage(canvas: canvas, rect: Offset.zero & sz, image: im.image, filterQuality: FilterQuality.medium, opacity: a.opacity.clamp(0.0, 1.0));
             }
           }
           if (a.id == selId) _selBox(canvas, Offset.zero & sz, resize: a.type == AType.image);
@@ -238,13 +238,14 @@ class OverlayPainter extends CustomPainter {
 /// One page: rendered image, annotation overlay, form fields and input handling.
 class PageWidget extends StatefulWidget {
   const PageWidget(
-      {super.key, required this.s, required this.page, required this.onTextTap, required this.onEditText, required this.onEditExisting, required this.onOcrArea});
+      {super.key, required this.s, required this.page, required this.onTextTap, required this.onEditText, required this.onEditExisting, required this.onOcrArea, required this.onImageArea});
   final EditorState s;
   final PageItem page;
   final Future<void> Function(PageItem page, Offset at) onTextTap;
   final Future<void> Function(PageItem page, Annot a) onEditText;
   final Future<void> Function(PageItem page, TLine line, Color bg, Color fg) onEditExisting;
   final Future<void> Function(PageItem page, Rect area) onOcrArea;
+  final Future<void> Function(PageItem page, Rect area) onImageArea;
 
   @override
   State<PageWidget> createState() => _PageWidgetState();
@@ -378,6 +379,7 @@ class _PageWidgetState extends State<PageWidget> {
         _draft = Annot(id: s.nextId(), type: AType.pen, pts: [pt], color: s.color, width: s.strokeWidth);
         _lock(true);
       case Tool.ocr:
+      case Tool.imgarea:
         _draft = Annot(id: s.nextId(), type: AType.rect, a: pt, b: pt, color: const Color(0xFFD6342C), width: 1.2 / s.zoom);
         _lock(true);
       default:
@@ -439,11 +441,15 @@ class _PageWidgetState extends State<PageWidget> {
     }
     final d = _draft;
     _draft = null;
-    if (d != null && s.tool == Tool.ocr) {
+    if (d != null && (s.tool == Tool.ocr || s.tool == Tool.imgarea)) {
       setState(() {});
       final r = d.rect;
       if (r.width * s.zoom < 8 || r.height * s.zoom < 8) return;
-      await widget.onOcrArea(p, r);
+      if (s.tool == Tool.ocr) {
+        await widget.onOcrArea(p, r);
+      } else {
+        await widget.onImageArea(p, r);
+      }
       return;
     }
     if (d != null) {
