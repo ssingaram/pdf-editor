@@ -1,0 +1,246 @@
+import 'dart:typed_data';
+import 'dart:ui';
+
+import 'package:image/image.dart' as img;
+import 'package:pdfrx/pdfrx.dart' as px;
+import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+
+import 'state.dart';
+
+sf.PdfColor _c(Color c) => sf.PdfColor((c.r * 255).round(), (c.g * 255).round(), (c.b * 255).round());
+
+const _rots = [px.PdfPageRotation.none, px.PdfPageRotation.clockwise90, px.PdfPageRotation.clockwise180, px.PdfPageRotation.clockwise270];
+
+sf.PdfFont pdfFont(Annot a) {
+  final fam = a.font == 'serif'
+      ? sf.PdfFontFamily.timesRoman
+      : a.font == 'mono'
+          ? sf.PdfFontFamily.courier
+          : sf.PdfFontFamily.helvetica;
+  final styles = <sf.PdfFontStyle>[if (a.bold) sf.PdfFontStyle.bold, if (a.italic) sf.PdfFontStyle.italic];
+  if (styles.isEmpty) return sf.PdfStandardFont(fam, a.size);
+  if (styles.length == 1) return sf.PdfStandardFont(fam, a.size, style: styles.first);
+  return sf.PdfStandardFont(fam, a.size, multiStyle: styles);
+}
+
+/// Fill (and optionally flatten) form fields of one source with the edited values.
+void _applyForms(sf.PdfDocument d, int src, EditorState s, bool flatten) {
+  final fields = d.form.fields;
+  for (var i = 0; i < fields.count; i++) {
+    final f = fields[i];
+    final key = '$src|${f.name}';
+    if (!s.dirty.contains(key)) continue;
+    final v = s.forms[key];
+    try {
+      if (f is sf.PdfTextBoxField) {
+        f.text = (v ?? '').toString();
+      } else if (f is sf.PdfCheckBoxField) {
+        f.isChecked = v == true;
+      } else if (f is sf.PdfComboBoxField) {
+        if (v is int && v >= 0) f.selectedIndex = v;
+      } else if (f is sf.PdfRadioButtonListField) {
+        if (v is int && v >= 0) f.selectedIndex = v;
+      }
+    } catch (_) {}
+  }
+  if (flatten && fields.count > 0) d.form.flattenAllFields();
+}
+
+/// Draw annotations on an unrotated page. [turns] is the total clockwise rotation
+/// the reader will see, used to keep text and images upright.
+void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
+  final g = page.graphics;
+  for (final a in p.annots) {
+    switch (a.type) {
+      case AType.rect:
+        g.drawRectangle(pen: sf.PdfPen(_c(a.color), width: a.width), bounds: a.rect);
+      case AType.whiteout:
+        g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.color)), bounds: a.rect);
+      case AType.highlight:
+        g.save();
+        g.setTransparency(0.4, mode: sf.PdfBlendMode.multiply);
+        g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.color)), bounds: a.rect);
+        g.restore();
+      case AType.line:
+        g.drawLine(sf.PdfPen(_c(a.color), width: a.width)..lineCap = sf.PdfLineCap.round, a.a, a.b);
+      case AType.pen:
+        final pen = sf.PdfPen(_c(a.color), width: a.width)
+          ..lineCap = sf.PdfLineCap.round
+          ..lineJoin = sf.PdfLineJoin.round;
+        for (var i = 1; i < a.pts.length; i++) {
+          g.drawLine(pen, a.pts[i - 1], a.pts[i]);
+        }
+      case AType.text:
+        g.save();
+        g.translateTransform(a.a.dx, a.a.dy);
+        if (turns != 0) g.rotateTransform(-90.0 * turns);
+        g.drawString(a.text, pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), bounds: const Rect.fromLTWH(0, 0, 0, 0));
+        g.restore();
+      case AType.image:
+        final im = s.images[a.imageKey];
+        if (im == null) break;
+        g.save();
+        g.translateTransform(a.a.dx, a.a.dy);
+        if (turns != 0) g.rotateTransform(-90.0 * turns);
+        g.drawImage(sf.PdfBitmap(im.bytes), Rect.fromLTWH(0, 0, a.w, a.h));
+        g.restore();
+    }
+  }
+}
+
+Uint8List _whiteJpeg() {
+  final im = img.Image(width: 8, height: 8);
+  img.fill(im, color: img.ColorRgb8(255, 255, 255));
+  return Uint8List.fromList(img.encodeJpg(im));
+}
+
+/// Build the output PDF for [list] (all pages, or a selection for extract/split).
+Future<Uint8List> buildPdf(EditorState s, List<PageItem> list, {bool flatten = false}) async {
+  final used = list.where((p) => p.src >= 0).map((p) => p.src).toSet();
+
+  // Fast path: one untouched source (same pages, same order, no rotation) —
+  // fill forms and draw directly, keeping form fields editable.
+  if (used.length == 1 && list.every((p) => p.src >= 0)) {
+    final si = used.first, src = s.sources[si];
+    final same = list.length == src.doc.pages.length &&
+        List.generate(list.length, (i) => list[i].index == i && list[i].rot == 0 && s.intrinsicRot(list[i]) == 0).every((x) => x);
+    if (same) {
+      final d = sf.PdfDocument(inputBytes: src.bytes);
+      try {
+        _applyForms(d, si, s, flatten);
+        for (var i = 0; i < list.length; i++) {
+          _draw(d.pages[i], list[i], 0, s);
+        }
+        return Uint8List.fromList(await d.save());
+      } finally {
+        d.dispose();
+      }
+    }
+  }
+
+  // 1. Forms: fill and flatten each source (page assembly would drop the form).
+  final opened = <int, px.PdfDocument>{};
+  final temp = <px.PdfDocument>[];
+  try {
+    for (final si in used) {
+      var bytes = s.sources[si].bytes;
+      if (s.sources[si].fields.isNotEmpty) {
+        final d = sf.PdfDocument(inputBytes: bytes);
+        try {
+          _applyForms(d, si, s, true);
+          bytes = Uint8List.fromList(await d.save());
+        } finally {
+          d.dispose();
+        }
+      }
+      opened[si] = await px.PdfDocument.openData(Uint8List.fromList(bytes), sourceName: 'src$si');
+    }
+    // 2. Assemble the pages, all unrotated.
+    final pagesA = <px.PdfPage>[];
+    for (final p in list) {
+      if (p.src < 0) {
+        final b = await px.PdfDocument.createFromJpegData(_whiteJpeg(), width: p.blank!.width, height: p.blank!.height, sourceName: 'blank${p.id}');
+        temp.add(b);
+        pagesA.add(b.pages[0]);
+      } else {
+        pagesA.add(opened[p.src]!.pages[p.index].rotatedTo(px.PdfPageRotation.none));
+      }
+    }
+    final a = await px.PdfDocument.createNew(sourceName: 'assembled');
+    temp.add(a);
+    a.pages = pagesA;
+    final bytesA = await a.encodePdf();
+
+    // 3. Draw annotations on the unrotated pages.
+    final d = sf.PdfDocument(inputBytes: bytesA);
+    Uint8List bytesB;
+    try {
+      for (var i = 0; i < list.length; i++) {
+        _draw(d.pages[i], list[i], s.totalRot(list[i]), s);
+      }
+      bytesB = Uint8List.fromList(await d.save());
+    } finally {
+      d.dispose();
+    }
+
+    // 4. Apply the final rotation of each page.
+    final turns = [for (final p in list) s.totalRot(p)];
+    if (turns.every((t) => t == 0)) return bytesB;
+    final b = await px.PdfDocument.openData(bytesB, sourceName: 'annotated');
+    temp.add(b);
+    final rotated = [for (var i = 0; i < b.pages.length; i++) b.pages[i].rotatedTo(_rots[turns[i]])];
+    b.pages = rotated;
+    return await b.encodePdf();
+  } finally {
+    for (final d in [...opened.values, ...temp]) {
+      await d.dispose();
+    }
+  }
+}
+
+/// Minimal ZIP writer (stored entries) for split output.
+Uint8List makeZip(List<(String, Uint8List)> files) {
+  final crcTable = List<int>.generate(256, (n) {
+    var c = n;
+    for (var k = 0; k < 8; k++) {
+      c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+    }
+    return c;
+  });
+  int crc32(Uint8List d) {
+    var c = 0xFFFFFFFF;
+    for (final b in d) {
+      c = crcTable[(c ^ b) & 0xFF] ^ (c >> 8);
+    }
+    return (c ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+  }
+
+  final out = BytesBuilder(), central = BytesBuilder();
+  var offset = 0;
+  final now = DateTime.now();
+  final dosTime = (now.hour << 11) | (now.minute << 5) | (now.second ~/ 2);
+  final dosDate = ((now.year - 1980) << 9) | (now.month << 5) | now.day;
+  for (final (name, data) in files) {
+    final nm = Uint8List.fromList(name.codeUnits.map((c) => c < 128 ? c : 95).toList());
+    final crc = crc32(data);
+    final h = ByteData(30)
+      ..setUint32(0, 0x04034b50, Endian.little)
+      ..setUint16(4, 20, Endian.little)
+      ..setUint16(10, dosTime, Endian.little)
+      ..setUint16(12, dosDate, Endian.little)
+      ..setUint32(14, crc, Endian.little)
+      ..setUint32(18, data.length, Endian.little)
+      ..setUint32(22, data.length, Endian.little)
+      ..setUint16(26, nm.length, Endian.little);
+    out
+      ..add(h.buffer.asUint8List())
+      ..add(nm)
+      ..add(data);
+    final c = ByteData(46)
+      ..setUint32(0, 0x02014b50, Endian.little)
+      ..setUint16(4, 20, Endian.little)
+      ..setUint16(6, 20, Endian.little)
+      ..setUint16(12, dosTime, Endian.little)
+      ..setUint16(14, dosDate, Endian.little)
+      ..setUint32(16, crc, Endian.little)
+      ..setUint32(20, data.length, Endian.little)
+      ..setUint32(24, data.length, Endian.little)
+      ..setUint16(28, nm.length, Endian.little)
+      ..setUint32(42, offset, Endian.little);
+    central
+      ..add(c.buffer.asUint8List())
+      ..add(nm);
+    offset += 30 + nm.length + data.length;
+  }
+  final cd = central.toBytes();
+  final e = ByteData(22)
+    ..setUint32(0, 0x06054b50, Endian.little)
+    ..setUint16(8, files.length, Endian.little)
+    ..setUint16(10, files.length, Endian.little)
+    ..setUint32(12, cd.length, Endian.little)
+    ..setUint32(16, offset, Endian.little);
+  out
+    ..add(cd)
+    ..add(e.buffer.asUint8List());
+  return out.toBytes();
+}

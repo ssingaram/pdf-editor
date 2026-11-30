@@ -1,0 +1,343 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:pdfrx/pdfrx.dart' as px;
+import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+
+/// Annotation kinds the editor can add.
+enum AType { text, highlight, pen, rect, line, whiteout, image }
+
+enum Tool { select, text, highlight, pen, rect, line, whiteout, signature, image }
+
+/// One annotation. All geometry is in UNROTATED page points (top-left origin),
+/// i.e. the page as stored in the file, before any /Rotate. Text and images are
+/// anchored at [a] (their top-left corner as the reader sees it) and drawn
+/// upright for the page's current total rotation.
+class Annot {
+  Annot({required this.id, required this.type, this.a = Offset.zero, this.b = Offset.zero, List<Offset>? pts,
+      this.color = const Color(0xFFD6342C), this.width = 2, this.text = '', this.size = 14, this.bold = false,
+      this.italic = false, this.font = 'sans', this.imageKey, this.w = 0, this.h = 0})
+      : pts = pts ?? <Offset>[];
+  final int id;
+  final AType type;
+  Offset a, b;
+  List<Offset> pts;
+  Color color;
+  double width;
+  String text;
+  double size;
+  bool bold, italic;
+  String font;
+  String? imageKey;
+  double w, h;
+
+  Annot copy() => Annot(id: id, type: type, a: a, b: b, pts: List.of(pts), color: color, width: width, text: text,
+      size: size, bold: bold, italic: italic, font: font, imageKey: imageKey, w: w, h: h);
+
+  Rect get rect => Rect.fromPoints(a, b);
+
+  void shift(Offset d) {
+    a += d;
+    b += d;
+    pts = pts.map((p) => p + d).toList();
+  }
+}
+
+/// A page in the document being edited: which source page it shows, an extra
+/// rotation the user applied (quarter turns, clockwise) and its annotations.
+class PageItem {
+  PageItem({required this.id, required this.src, required this.index, this.rot = 0, List<Annot>? annots, this.blank})
+      : annots = annots ?? <Annot>[];
+  final int id;
+  final int src; // -1 for a blank page
+  final int index;
+  int rot;
+  List<Annot> annots;
+  final Size? blank; // size in points for blank pages
+
+  PageItem copy({int? newId, int Function()? nextAnnotId}) => PageItem(
+      id: newId ?? id,
+      src: src,
+      index: index,
+      rot: rot,
+      blank: blank,
+      annots: annots.map((a) => nextAnnotId == null ? a.copy() : (Annot(id: nextAnnotId(), type: a.type)..copyFrom(a))).toList());
+}
+
+extension on Annot {
+  void copyFrom(Annot o) {
+    a = o.a;
+    b = o.b;
+    pts = List.of(o.pts);
+    color = o.color;
+    width = o.width;
+    text = o.text;
+    size = o.size;
+    bold = o.bold;
+    italic = o.italic;
+    font = o.font;
+    imageKey = o.imageKey;
+    w = o.w;
+    h = o.h;
+  }
+}
+
+enum FieldKind { text, check, combo, radio }
+
+/// A fillable form field of a source document (read with Syncfusion).
+class FieldInfo {
+  FieldInfo({required this.name, required this.kind, required this.page, required this.rects, required this.value,
+      this.options = const [], this.multiline = false, this.readOnly = false});
+  final String name;
+  final FieldKind kind;
+  final int page;
+  final List<Rect> rects; // one per widget (radio: one per option)
+  final dynamic value; // String / bool / int (selected index)
+  final List<String> options;
+  final bool multiline, readOnly;
+}
+
+class SourceDoc {
+  SourceDoc({required this.name, required this.bytes, required this.doc, this.path, this.uri, this.fields = const []});
+  final String name;
+  final String? path; // desktop file path
+  final String? uri; // Android content URI
+  final Uint8List bytes;
+  final px.PdfDocument doc;
+  final List<FieldInfo> fields;
+}
+
+class ImgData {
+  ImgData(this.bytes, this.image);
+  final Uint8List bytes; // PNG or JPEG
+  final ui.Image image;
+}
+
+class Snapshot {
+  Snapshot(this.pages, this.forms, this.dirty);
+  final List<PageItem> pages;
+  final Map<String, dynamic> forms;
+  final Set<String> dirty;
+}
+
+class EditorState extends ChangeNotifier {
+  final List<SourceDoc> sources = [];
+  List<PageItem> pages = [];
+  Map<String, dynamic> forms = {}; // "src|field" -> value
+  Set<String> dirty = {};
+  final Map<String, ImgData> images = {};
+  final Set<int> pageSel = {};
+  Tool tool = Tool.select;
+  ({int page, int annot})? sel;
+  double zoom = 1;
+  bool changed = false;
+  bool scrollLocked = false;
+  String title = 'PDF Editor';
+  int currentPage = 0;
+
+  // tool defaults
+  Color color = const Color(0xFFD6342C);
+  Color hlColor = const Color(0xFFFFD400);
+  double strokeWidth = 2;
+  double fontSize = 14;
+  String font = 'sans';
+  bool bold = false, italic = false;
+  String? pendingImage; // key into images, placed on next tap (signature / image tool)
+  double pendingWidth = 160;
+
+  int _id = 1;
+  int nextId() => _id++;
+
+  final List<Snapshot> _hist = [];
+  int _hi = -1;
+
+  bool get hasDoc => pages.isNotEmpty;
+  bool get canUndo => _hi > 0;
+  bool get canRedo => _hi < _hist.length - 1;
+
+  Snapshot _snap() => Snapshot(pages.map((p) => p.copy()).toList(), Map.of(forms), Set.of(dirty));
+
+  void resetHistory() {
+    _hist
+      ..clear()
+      ..add(_snap());
+    _hi = 0;
+  }
+
+  /// Record the current state as one undo step.
+  void commit() {
+    if (_hi < _hist.length - 1) _hist.removeRange(_hi + 1, _hist.length);
+    _hist.add(_snap());
+    if (_hist.length > 100) _hist.removeAt(0);
+    _hi = _hist.length - 1;
+    changed = true;
+    notifyListeners();
+  }
+
+  void _restore(Snapshot s) {
+    pages = s.pages.map((p) => p.copy()).toList();
+    forms = Map.of(s.forms);
+    dirty = Set.of(s.dirty);
+    sel = null;
+    notifyListeners();
+  }
+
+  void undo() {
+    if (!canUndo) return;
+    _hi--;
+    _restore(_hist[_hi]);
+  }
+
+  void redo() {
+    if (!canRedo) return;
+    _hi++;
+    _restore(_hist[_hi]);
+  }
+
+  void touch() => notifyListeners();
+
+  // ---------- geometry ----------
+  /// Intrinsic rotation (quarter turns) stored in the source page.
+  int intrinsicRot(PageItem p) => p.src < 0 ? 0 : sources[p.src].doc.pages[p.index].rotation.index % 4;
+
+  /// Total quarter turns the reader sees.
+  int totalRot(PageItem p) => (intrinsicRot(p) + p.rot) % 4;
+
+  /// Unrotated page size in points.
+  Size baseSize(PageItem p) {
+    if (p.src < 0) return p.blank!;
+    final pg = sources[p.src].doc.pages[p.index];
+    return intrinsicRot(p).isOdd ? Size(pg.height, pg.width) : Size(pg.width, pg.height);
+  }
+
+  /// Size as displayed (after total rotation) in points.
+  Size viewSize(PageItem p) {
+    final s = baseSize(p);
+    return totalRot(p).isOdd ? Size(s.height, s.width) : s;
+  }
+
+  PageItem? pageById(int id) {
+    for (final p in pages) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  Annot? get selected {
+    final s = sel;
+    if (s == null) return null;
+    final p = pageById(s.page);
+    if (p == null) return null;
+    for (final a in p.annots) {
+      if (a.id == s.annot) return a;
+    }
+    return null;
+  }
+
+  void setTool(Tool t) {
+    tool = t;
+    if (t != Tool.select) sel = null;
+    notifyListeners();
+  }
+
+  void deleteSelected() {
+    final s = sel;
+    if (s == null) return;
+    final p = pageById(s.page);
+    p?.annots.removeWhere((a) => a.id == s.annot);
+    sel = null;
+    commit();
+  }
+
+  // ---------- documents ----------
+  Future<void> clear() async {
+    for (final s in sources) {
+      await s.doc.dispose();
+    }
+    sources.clear();
+    pages = [];
+    forms = {};
+    dirty = {};
+    pageSel.clear();
+    sel = null;
+    changed = false;
+  }
+
+  /// Load a PDF as an additional source and return its index.
+  Future<int> addSource(Uint8List bytes, String name, {String? path, String? uri}) async {
+    final doc = await px.PdfDocument.openData(Uint8List.fromList(bytes), sourceName: name);
+    final fields = readFields(bytes);
+    sources.add(SourceDoc(name: name, bytes: bytes, doc: doc, path: path, uri: uri, fields: fields));
+    return sources.length - 1;
+  }
+
+  Future<void> openBytes(Uint8List bytes, String name, {String? path, String? uri}) async {
+    await clear();
+    final si = await addSource(bytes, name, path: path, uri: uri);
+    pages = [for (var i = 0; i < sources[si].doc.pages.length; i++) PageItem(id: nextId(), src: si, index: i)];
+    title = name;
+    currentPage = 0;
+    resetHistory();
+    notifyListeners();
+  }
+
+  Future<void> openPath(String path) async {
+    final f = File(path);
+    await openBytes(await f.readAsBytes(), f.uri.pathSegments.isNotEmpty ? f.uri.pathSegments.last : 'document.pdf', path: path);
+  }
+
+  Future<void> appendBytes(Uint8List bytes, String name, {int? at}) async {
+    final si = await addSource(bytes, name);
+    final np = [for (var i = 0; i < sources[si].doc.pages.length; i++) PageItem(id: nextId(), src: si, index: i)];
+    pages.insertAll((at ?? pages.length).clamp(0, pages.length), np);
+    commit();
+  }
+
+  /// The single source file this document can be saved back to, if any.
+  SourceDoc? get saveTarget {
+    if (sources.isEmpty) return null;
+    final used = pages.where((p) => p.src >= 0).map((p) => p.src).toSet();
+    if (used.length != 1) return null;
+    final s = sources[used.first];
+    return (s.path != null || s.uri != null) ? s : null;
+  }
+
+  static List<FieldInfo> readFields(Uint8List bytes) {
+    final out = <FieldInfo>[];
+    sf.PdfDocument? d;
+    try {
+      d = sf.PdfDocument(inputBytes: bytes);
+      final fields = d.form.fields;
+      for (var i = 0; i < fields.count; i++) {
+        final f = fields[i];
+        final pg = f.page;
+        if (pg == null) continue;
+        final pi = d.pages.indexOf(pg);
+        if (pi < 0) continue;
+        final name = f.name ?? 'field$i';
+        if (f is sf.PdfTextBoxField) {
+          out.add(FieldInfo(name: name, kind: FieldKind.text, page: pi, rects: [f.bounds], value: f.text,
+              multiline: f.multiline, readOnly: f.readOnly));
+        } else if (f is sf.PdfCheckBoxField) {
+          out.add(FieldInfo(name: name, kind: FieldKind.check, page: pi, rects: [f.bounds], value: f.isChecked, readOnly: f.readOnly));
+        } else if (f is sf.PdfComboBoxField) {
+          final opts = <String>[for (var j = 0; j < f.items.count; j++) f.items[j].text];
+          out.add(FieldInfo(name: name, kind: FieldKind.combo, page: pi, rects: [f.bounds], value: f.selectedIndex,
+              options: opts, readOnly: f.readOnly));
+        } else if (f is sf.PdfRadioButtonListField) {
+          final rects = <Rect>[for (var j = 0; j < f.items.count; j++) f.items[j].bounds];
+          final opts = <String>[for (var j = 0; j < f.items.count; j++) f.items[j].value];
+          out.add(FieldInfo(name: name, kind: FieldKind.radio, page: pi, rects: rects, value: f.selectedIndex,
+              options: opts, readOnly: f.readOnly));
+        }
+      }
+    } catch (e) {
+      debugPrint('form read failed: $e');
+    } finally {
+      d?.dispose();
+    }
+    return out;
+  }
+}

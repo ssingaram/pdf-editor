@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF Editor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Cpath d=%27M14 4h26l12 12v44H14z%27 fill=%27%23d6342c%27/%3E%3Cpath d=%27M40 4v12h12%27 fill=%27%23f3a49f%27/%3E%3Cpath d=%27M22 30h20M22 38h20M22 46h12%27 stroke=%27%23fff%27 stroke-width=%274%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a quiet, exact editor's desk — tools out of the way, the page in front.
+   IDEA: the proofreader's desk: grey blotter, white paper, one red correction pen.
+   PICTURE: the open document itself, full width, pages stacked on the blotter.
+   COLOUR and TYPE: blotter grey, ink near-black, correction red accent; Inter Tight + Inter.
+   LAYOUT: tool rail on top, page strip at left (drawer on phones), document fills the rest. */
+:root{color-scheme:light dark;
+--bg:light-dark(#e6e4df,#18171b);--bar:light-dark(#fbfaf8,#232227);--ink:light-dark(#17161a,#ecebf0);
+--mute:light-dark(#6b6872,#9d9aa6);--line:light-dark(#d9d6d0,#34323a);--acc:#d6342c;--accs:light-dark(#fbe3e1,#45201f);
+--hov:light-dark(#efede9,#2d2b32);--paper:#fff}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:flex;flex-direction:column}
+button,select,input{font:inherit;color:inherit}
+header,.props{background:var(--bar);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:4px;padding:6px 10px;overflow-x:auto;scrollbar-width:none;flex:none}
+header::-webkit-scrollbar,.props::-webkit-scrollbar{display:none}
+.brand{flex:none;font:600 17px/1 "Inter Tight",Inter,sans-serif;letter-spacing:-.01em;margin:0 8px 0 2px;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.brand i{width:12px;height:16px;background:var(--acc);border-radius:2px;display:inline-block;clip-path:polygon(0 0,70% 0,100% 25%,100% 100%,0 100%)}
+.sep{width:1px;height:26px;background:var(--line);margin:0 6px;flex:none}
+.b{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:40px;height:40px;padding:0 9px;border:0;border-radius:9px;background:none;cursor:pointer;white-space:nowrap;flex:none}
+.b:hover{background:var(--hov)}.b:focus-visible,.th:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.b[aria-pressed=true]{background:var(--accs);color:var(--acc)}
+.b:disabled{opacity:.35;cursor:default;background:none}
+.b svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.b.pri{background:var(--acc);color:#fff;padding:0 14px}.b.pri:hover{background:#b92a23}
+.lbl{font-size:14px;font-weight:500}
+.zoom{font-size:13px;min-width:46px;text-align:center;font-variant-numeric:tabular-nums}
+.grow{flex:1}
+.props{gap:10px;padding:5px 12px;min-height:48px;font-size:13px;color:var(--mute)}
+.props label{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.sw{width:26px;height:26px;border-radius:50%;border:2px solid var(--bar);box-shadow:0 0 0 1px var(--line);cursor:pointer;flex:none;padding:0}
+.sw[aria-pressed=true]{box-shadow:0 0 0 2px var(--acc)}
+input[type=color]{width:30px;height:30px;border:0;padding:0;background:none;cursor:pointer}
+input[type=range]{width:110px;accent-color:var(--acc)}
+select{height:34px;border:1px solid var(--line);border-radius:8px;background:var(--bar);padding:0 8px;font-size:14px}
+.hint{color:var(--mute);white-space:nowrap;margin-left:auto;padding-left:12px}
+.wrap{flex:1;display:flex;min-height:0;position:relative}
+aside{width:178px;flex:none;background:var(--bar);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+aside[hidden]{display:none}
+.ptools{display:flex;flex-wrap:wrap;gap:2px;padding:6px;border-bottom:1px solid var(--line)}
+.ptools .b{min-width:36px;height:36px;padding:0 6px}
+.ptools .b svg{width:18px;height:18px}
+.thumbs{overflow-y:auto;padding:10px 12px 40px;display:flex;flex-direction:column;gap:12px;flex:1}
+.th{position:relative;border-radius:6px;padding:6px;cursor:pointer;text-align:center;outline:none}
+.th:hover{background:var(--hov)}
+.th.on{background:var(--accs)}
+.th.cur .n{color:var(--acc);font-weight:600}
+.th canvas,.th .ph{display:block;margin:0 auto;background:var(--paper);box-shadow:0 1px 3px rgba(0,0,0,.18);max-width:100%}
+.th .n{font-size:12px;color:var(--mute);margin-top:5px;font-variant-numeric:tabular-nums}
+.th.dropB::before,.th.dropA::after{content:"";position:absolute;left:4px;right:4px;height:3px;background:var(--acc);border-radius:2px}
+.th.dropB::before{top:-8px}.th.dropA::after{bottom:-8px}
+main{flex:1;overflow:auto;position:relative;-webkit-overflow-scrolling:touch}
+#view{display:flex;flex-direction:column;align-items:center;gap:18px;padding:22px 16px 90px;min-width:min-content}
+.pg{position:relative;background:var(--paper);box-shadow:0 1px 2px rgba(0,0,0,.12),0 6px 24px rgba(0,0,0,.10);flex:none}
+.pg canvas{position:absolute;inset:0;width:100%;height:100%}
+.ov{position:absolute;inset:0;overflow:hidden}
+.ov svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.ov .ann,.ov .frm,.ov .tl{position:absolute;inset:0;pointer-events:none}.ov{color-scheme:light}
+#view[data-tool=select] .an,#view[data-tool=text] .tx{pointer-events:auto;cursor:move;touch-action:none}
+#view[data-tool=text] .tx{cursor:text}
+#view[data-tool=select] svg .an{pointer-events:visiblePainted}
+#view:not([data-tool=select]) .ov{touch-action:none;cursor:crosshair}
+#view[data-tool=text] .ov{cursor:text}
+.tx{position:absolute;white-space:pre;line-height:1.2;min-width:6px;min-height:1em;padding:0;margin:0;outline:none}
+.tx[contenteditable]{outline:1.5px solid var(--acc);outline-offset:2px;cursor:text!important;background:rgba(255,255,255,.01)}
+.ann .sel,.selbox{outline:1.5px dashed var(--acc);outline-offset:3px}
+.selbox{fill:none;stroke:var(--acc);stroke-width:1.5;stroke-dasharray:5 4;pointer-events:none}
+.im{position:absolute;user-select:none;-webkit-user-drag:none}
+.hd{position:absolute;width:18px;height:18px;border-radius:50%;background:var(--acc);border:3px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4);pointer-events:auto;cursor:nwse-resize;touch-action:none;transform:translate(-50%,-50%)}
+.frm>*{position:absolute;pointer-events:none;border:0;margin:0;padding:0 3px;background:rgba(214,52,44,.07);box-shadow:inset 0 -1.5px 0 rgba(214,52,44,.45);color:#111;border-radius:2px;font-family:Helvetica,Arial,sans-serif}
+.frm textarea{resize:none;padding:2px 3px}
+.frm input[type=checkbox],.frm input[type=radio]{accent-color:var(--acc);box-shadow:none;background:none}
+.frm select{background-color:rgba(214,52,44,.07);color:#111;border-radius:2px;height:auto}
+#view[data-tool=select] .frm>*{pointer-events:auto}
+.tl .tb{position:absolute;pointer-events:auto;cursor:text;border-radius:2px}
+.tl .tb:hover{background:rgba(214,52,44,.12);box-shadow:0 0 0 1px rgba(214,52,44,.6)}
+#view:not([data-tool=edittext]) .tl{display:none}
+.pager{position:absolute;right:16px;bottom:16px;background:var(--bar);border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-size:13px;font-variant-numeric:tabular-nums;box-shadow:0 4px 16px rgba(0,0,0,.12);pointer-events:none}
+#empty{position:absolute;inset:0;display:grid;place-items:center;padding:24px;overflow:auto}
+#empty[hidden]{display:none}
+.drop{width:min(560px,100%);background:var(--bar);border:1.5px dashed var(--line);border-radius:16px;padding:clamp(28px,6vw,56px) clamp(20px,5vw,48px);text-align:center}
+.drop.over{border-color:var(--acc);background:var(--accs)}
+.drop h1{font:600 clamp(28px,5vw,40px)/1.05 "Inter Tight",Inter,sans-serif;letter-spacing:-.02em;margin:18px 0 10px;text-wrap:balance}
+.drop p{color:var(--mute);margin:0 auto 22px;max-width:40ch}
+.drop .row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.drop .b{height:46px;padding:0 18px;border:1px solid var(--line)}
+.drop .b.pri{border:0}
+.sheet{width:92px;height:118px;margin:0 auto;position:relative}
+.sheet span{position:absolute;inset:0;background:var(--paper);border-radius:3px;box-shadow:0 2px 10px rgba(0,0,0,.15);clip-path:polygon(0 0,76% 0,100% 18%,100% 100%,0 100%)}
+.sheet span:first-child{transform:rotate(-8deg) translate(-14px,4px);opacity:.6}
+.sheet b{position:absolute;left:16px;right:20px;height:4px;border-radius:2px;background:#d8d6d2}
+.sheet em{position:absolute;left:14px;top:62px;width:54px;height:12px;background:rgba(255,214,0,.55);border-radius:2px}
+.sheet i{position:absolute;right:-6px;bottom:8px;width:10px;height:56px;background:var(--acc);border-radius:2px 2px 5px 5px;transform:rotate(32deg);transform-origin:bottom}
+.feat{display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:center;margin-top:26px;font-size:13px;color:var(--mute)}
+dialog{border:0;border-radius:14px;padding:0;background:var(--bar);color:var(--ink);width:min(520px,calc(100vw - 24px));box-shadow:0 20px 60px rgba(0,0,0,.35)}
+dialog::backdrop{background:rgba(10,8,12,.45)}
+dialog form{padding:20px 22px}
+dialog h2{font:600 20px/1.2 "Inter Tight",Inter,sans-serif;margin:0 0 14px}
+dialog .f{display:flex;flex-direction:column;gap:12px;margin-bottom:18px}
+dialog .f label{display:flex;gap:10px;align-items:center}
+dialog input[type=text],dialog input[type=password],dialog input[type=number]{height:42px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--bg);font-size:16px;width:100%}
+dialog .act{display:flex;gap:8px;justify-content:flex-end}
+dialog .act .b{border:1px solid var(--line);padding:0 16px}
+dialog .act .b.pri{border:0}
+.small{font-size:13px;color:var(--mute)}
+#pad{width:100%;height:200px;background:#fff;border-radius:10px;border:1px solid var(--line);touch-action:none;display:block;cursor:crosshair}
+.sigs{display:flex;gap:8px;flex-wrap:wrap}
+.sigs button{background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px;height:56px;cursor:pointer}
+.sigs img{height:46px;display:block}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--ink);color:var(--bar);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:.2s;pointer-events:none;z-index:9;max-width:calc(100vw - 32px);text-align:center}
+#toast.on{opacity:1;transform:translateX(-50%)}
+#busy{position:fixed;inset:0;background:rgba(10,8,12,.25);display:grid;place-items:center;z-index:8}
+#busy[hidden]{display:none}
+#busy>div{background:var(--bar);padding:12px 18px;border-radius:12px;font-weight:500;display:flex;align-items:center;max-width:calc(100vw - 32px)}
+.eng{display:flex;flex-direction:column;gap:8px}.eng label{align-items:flex-start!important}.eng input{margin-top:4px}.eng label.off{opacity:.55}
+.prov{border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px}.prov h3{margin:0;font-size:15px}.prov a{color:var(--acc)}
+.res{width:100%;min-height:260px;border:1px solid var(--line);border-radius:8px;padding:10px;font:13px/1.45 ui-monospace,Consolas,monospace;background:var(--bg);color:var(--ink);resize:vertical}
+dialog .f select{width:100%}
+@media(max-width:700px){
+ aside{position:absolute;left:0;top:0;bottom:0;z-index:5;box-shadow:8px 0 24px rgba(0,0,0,.2)}
+ .lbl.opt{display:none}.brand span{display:none}.hint{display:none}
+ #view{padding:12px 8px 80px;gap:12px}
+ .props.none{display:none}
+}
+@media(prefers-reduced-motion:reduce){#toast{transition:none}}
+</style>
+</head>
+<body>
+<header id="bar">
+ <div class="brand"><i></i><span>PDF Editor</span></div>
+ <button class="b" id="bSide" title="Pages panel" aria-label="Pages panel"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM9 4v16"/></svg></button>
+ <button class="b" id="bOpen" title="Open PDF (Ctrl+O)"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg><span class="lbl opt">Open</span></button>
+ <button class="b pri" id="bSave" title="Save PDF (Ctrl+S)" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span class="lbl">Save</span></button>
+ <div class="sep"></div>
+ <div id="tools" style="display:contents"></div>
+ <div class="sep"></div>
+ <button class="b" id="bOcr" title="Recognise text (OCR)" disabled><svg viewBox="0 0 24 24"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4M8 10h8M8 14h5"/></svg><span class="lbl">OCR</span></button>
+ <button class="b" id="bAi" title="AI accounts for OCR"><svg viewBox="0 0 24 24"><path d="M11 3l1.8 4.7 4.7 1.8-4.7 1.8L11 16l-1.8-4.7L4.5 9.5l4.7-1.8zM18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z"/></svg><span class="lbl opt">AI accounts</span></button>
+ <div class="sep"></div>
+ <button class="b" id="bUndo" title="Undo (Ctrl+Z)" disabled><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3"/></svg></button>
+ <button class="b" id="bRedo" title="Redo (Ctrl+Y)" disabled><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H9a5 5 0 000 10h3"/></svg></button>
+ <div class="sep"></div>
+ <button class="b" id="bZo" title="Zoom out"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+ <span class="zoom" id="zl">100%</span>
+ <button class="b" id="bZi" title="Zoom in"><svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg></button>
+ <button class="b" id="bFit" title="Fit width"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+ <div class="grow"></div>
+ <button class="b" id="bInstall" hidden title="Install as a desktop app"><svg viewBox="0 0 24 24"><path d="M3 4h18v12H3zM8 20h8M12 16v4"/></svg><span class="lbl opt">Install app</span></button>
+</header>
+<div class="props" id="props"></div>
+<div class="wrap">
+ <aside id="side" hidden>
+  <div class="ptools">
+   <button class="b" data-pa="rotl" title="Rotate left"><svg viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10A9 9 0 1 0 6 5.3"/></svg></button>
+   <button class="b" data-pa="rotr" title="Rotate right"><svg viewBox="0 0 24 24"><path d="M21 4v6h-6M20.5 10A9 9 0 1 1 18 5.3"/></svg></button>
+   <button class="b" data-pa="up" title="Move up"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+   <button class="b" data-pa="down" title="Move down"><svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+   <button class="b" data-pa="del" title="Delete pages"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+   <button class="b" data-pa="dup" title="Duplicate pages"><svg viewBox="0 0 24 24"><path d="M8 8h12v12H8zM4 16V4h12"/></svg></button>
+   <button class="b" data-pa="blank" title="Insert blank page after"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM12 10v7M8.5 13.5h7"/></svg></button>
+   <button class="b" data-pa="merge" title="Add pages from another PDF (merge)"><svg viewBox="0 0 24 24"><path d="M7 4v6a5 5 0 005 5h0a5 5 0 005-5V4M12 15v6M9 18l3 3 3-3"/></svg></button>
+   <button class="b" data-pa="extract" title="Extract selected pages to a new PDF"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM9 14l3 3 3-3M12 9v8"/></svg></button>
+   <button class="b" data-pa="split" title="Split into several PDFs"><svg viewBox="0 0 24 24"><path d="M4 4h6v16H4zM14 4h6v16h-6"/></svg></button>
+  </div>
+  <div class="thumbs" id="thumbs"></div>
+ </aside>
+ <main id="main">
+  <div id="view" data-tool="select"></div>
+  <div id="empty">
+   <div class="drop" id="drop">
+    <div class="sheet"><span></span><span><b style="top:22px"></b><b style="top:34px"></b><b style="top:46px;right:34px"></b><b style="top:82px"></b><b style="top:94px;right:40px"></b></span><em></em><i></i></div>
+    <h1>Open a PDF to start editing</h1>
+    <p>Drop a file here, or pick one. Everything happens on this device; your files are never uploaded.</p>
+    <div class="row">
+     <button class="b pri" id="eOpen"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg><span class="lbl">Open PDF</span></button>
+     <button class="b" id="eBlank"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM12 10v7M8.5 13.5h7"/></svg><span class="lbl">Blank page</span></button>
+    </div>
+    <div class="feat"><span>Edit text</span><span>Annotate</span><span>Sign</span><span>Fill forms</span><span>Merge</span><span>Split</span><span>Reorder &amp; rotate</span></div>
+   </div>
+  </div>
+  <div class="pager" id="pager" hidden></div>
+ </main>
+</div>
+<input type="file" id="fOpen" accept="application/pdf,.pdf" hidden>
+<input type="file" id="fMerge" accept="application/pdf,.pdf" multiple hidden>
+<input type="file" id="fImg" accept="image/*" hidden>
+<dialog id="dlg"><form method="dialog" id="dlgf"><h2 id="dlgt"></h2><div class="f" id="dlgb"></div><div class="act"><button class="b" value="cancel" formnovalidate>Cancel</button><button class="b pri" value="ok" id="dlgok">OK</button></div></form></dialog>
+<div id="toast" role="status"></div>
+<div id="busy" hidden><div><span id="busyt">Working…</span> <button class="b" id="busyStop" hidden style="margin-left:10px;border:1px solid var(--line);height:34px">Stop</button></div></div>
+<script>/*PDFJS*/</script>
+<script>/*PDFLIB*/</script>
+<script>/*FONTKIT*/</script>
+<script>/*TESS*/</script>
+<script type="text/plain" id="ocrassets">/*OCRASSETS*/</script>
+<script type="text/plain" id="pdfw">/*WORKER*/</script>
+<script>/*APP*/</script>
+</body>
+</html>
