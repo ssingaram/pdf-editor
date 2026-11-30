@@ -39,6 +39,11 @@ if which in ('android', 'all') and os.path.isdir('android'):
         i = s.index('</intent-filter>') + len('</intent-filter>')
         return s[:i] + filters + s[i:]
     edit('android/app/src/main/AndroidManifest.xml', man)
+    # ML Kit references optional script recognisers that are not bundled
+    with open('android/app/proguard-rules.pro', 'a', encoding='utf-8') as f:
+        f.write('\n-dontwarn com.google.mlkit.vision.text.chinese.**\n-dontwarn com.google.mlkit.vision.text.devanagari.**\n'
+                '-dontwarn com.google.mlkit.vision.text.japanese.**\n-dontwarn com.google.mlkit.vision.text.korean.**\n')
+    print('wrote android/app/proguard-rules.pro')
 
 if which in ('macos', 'all') and os.path.isdir('macos'):
     shutil.copy(os.path.join(plat, 'AppDelegate.swift'), 'macos/Runner/AppDelegate.swift')
