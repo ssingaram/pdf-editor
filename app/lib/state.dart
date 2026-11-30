@@ -215,17 +215,35 @@ class EditorState extends ChangeNotifier {
       try {
         final d = _sfDocs[p.src] ??= sf.PdfDocument(inputBytes: sources[p.src].bytes);
         final ex = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: p.index, endPageIndex: p.index);
-        lines[k] = [
-          for (final l in ex)
-            if (l.text.trim().isNotEmpty)
-              TLine(
-                  text: l.text.trimRight(),
-                  bounds: l.bounds,
-                  size: l.fontSize,
-                  font: l.fontName,
-                  bold: l.fontStyle.contains(sf.PdfFontStyle.bold) || RegExp(r'bold|black|heavy|semibold', caseSensitive: false).hasMatch(l.fontName),
-                  italic: l.fontStyle.contains(sf.PdfFontStyle.italic) || RegExp(r'italic|oblique', caseSensitive: false).hasMatch(l.fontName))
-        ];
+        final out = <TLine>[];
+        bool isBold(String f, List<sf.PdfFontStyle> st) => st.contains(sf.PdfFontStyle.bold) || RegExp(r'bold|black|heavy|semibold', caseSensitive: false).hasMatch(f);
+        bool isItalic(String f, List<sf.PdfFontStyle> st) => st.contains(sf.PdfFontStyle.italic) || RegExp(r'italic|oblique', caseSensitive: false).hasMatch(f);
+        for (final l in ex) {
+          // Split each line into runs of words that share a font, size and style.
+          final words = l.wordCollection.where((w) => w.text.trim().isNotEmpty).toList();
+          if (words.isEmpty) continue;
+          var run = <sf.TextWord>[words.first];
+          void flush() {
+            final f = run.first;
+            final b = run.map((w) => w.bounds).reduce((a, c) => a.expandToInclude(c));
+            final text = run.map((w) => w.text.trim()).join(' ');
+            out.add(TLine(text: text, bounds: b, size: f.fontSize, font: f.fontName, bold: isBold(f.fontName, f.fontStyle), italic: isItalic(f.fontName, f.fontStyle)));
+          }
+
+          for (final w in words.skip(1)) {
+            final f = run.last;
+            final same = w.fontName == f.fontName && (w.fontSize - f.fontSize).abs() < .3 && isBold(w.fontName, w.fontStyle) == isBold(f.fontName, f.fontStyle) &&
+                isItalic(w.fontName, w.fontStyle) == isItalic(f.fontName, f.fontStyle) && (w.bounds.left - f.bounds.right) < f.fontSize * 1.5;
+            if (same) {
+              run.add(w);
+            } else {
+              flush();
+              run = [w];
+            }
+          }
+          flush();
+        }
+        lines[k] = out;
       } catch (e) {
         debugPrint('text extraction failed: $e');
         lines[k] = const [];
