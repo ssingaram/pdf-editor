@@ -54,41 +54,433 @@ class PdfFontExtractor {
   static Future<Map<String, DocFont>> extract(Uint8List pdf) async {
     final out = <String, DocFont>{};
     try {
-      final objs = _parseObjects(pdf);
-      for (final e in objs.dicts.entries) {
+      final o = _parseObjects(pdf);
+      final fontDict = RegExp(r'/Type\s*/Font\b');
+      for (final e in o.dicts.entries) {
         final d = e.value;
-        if (!d.contains('/FontFile2') && !d.contains('/FontFile3')) continue;
-        final nm = RegExp(r'/FontName\s*/([^\s/\[\]<>()]+)').firstMatch(d)?.group(1);
-        if (nm == null) continue;
-        final ref = RegExp(r'/FontFile([23])\s+(\d+)\s+\d+\s+R').firstMatch(d);
-        if (ref == null) continue;
-        final num = int.parse(ref.group(2)!);
-        final sd = objs.streamDicts[num], raw = objs.streams[num];
-        if (sd == null || raw == null) continue;
-        if (ref.group(1) == '3' && !RegExp(r'/Subtype\s*/OpenType').hasMatch(sd)) continue; // bare CFF can't be reused
-        Uint8List data = raw;
-        if (sd.contains('/FlateDecode')) {
-          try {
-            data = Uint8List.fromList(ZLibCodec().decode(raw));
-          } catch (_) {
-            continue;
-          }
-        }
-        final cps = ttfCodepoints(data);
-        if (cps == null || cps.isEmpty) continue;
-        final name = _unescape(nm).replaceFirst(RegExp(r'^[A-Z]{6}\+'), '');
-        final f = DocFont(name, data, cps);
+        if (!fontDict.hasMatch(d)) continue;
+        final sub = RegExp(r'/Subtype\s*/(\w+)').firstMatch(d)?.group(1);
+        if (sub != 'TrueType' && sub != 'Type0') continue;
+        final base = RegExp(r'/BaseFont\s*/([^\s/\[\]<>()]+)').firstMatch(d)?.group(1);
+        if (base == null) continue;
         try {
-          f.family = 'docfont${_familySeq++}';
-          await ui.loadFontFromList(data, fontFamily: f.family);
-        } catch (e) {
-          f.family = null;
+          final f = sub == 'TrueType' ? _simpleFont(o, d) : _cidFont(o, d);
+          if (f == null) continue;
+          final (ttf, uni) = f;
+          if (uni.isEmpty) continue;
+          final name = _unescape(base).replaceFirst(RegExp(r'^[A-Z]{6}\+'), '');
+          final rebuilt = rebuildFont(ttf, uni, name);
+          if (rebuilt == null) continue;
+          final df = DocFont(name, rebuilt, uni.keys.toSet());
+          try {
+            df.family = 'docfont${_familySeq++}';
+            await ui.loadFontFromList(rebuilt, fontFamily: df.family);
+          } catch (_) {
+            df.family = null;
+          }
+          out.putIfAbsent(normFontName(base), () => df);
+        } catch (err) {
+          debugPrint('font $base skipped: $err');
         }
-        out[normFontName(nm)] = f;
       }
     } catch (e) {
       debugPrint('font extraction failed: $e');
     }
+    return out;
+  }
+
+  static int? _ref(String d, String key) {
+    final m = RegExp('/$key\\s+(\\d+)\\s+\\d+\\s+R').firstMatch(d);
+    return m == null ? null : int.parse(m.group(1)!);
+  }
+
+  static String? _dictOf(_Objects o, int? num) => num == null ? null : (o.dicts[num] ?? o.streamDicts[num]);
+
+  static Uint8List? _stream(_Objects o, int? num) {
+    if (num == null) return null;
+    final raw = o.streams[num], sd = o.streamDicts[num];
+    if (raw == null || sd == null) return null;
+    if (sd.contains('/FlateDecode')) {
+      try {
+        return Uint8List.fromList(ZLibCodec().decode(raw));
+      } catch (_) {
+        return null;
+      }
+    }
+    return raw;
+  }
+
+  /// Font program of a FontDescriptor (TrueType only).
+  static Uint8List? _program(_Objects o, String? desc) {
+    if (desc == null) return null;
+    final f2 = _ref(desc, 'FontFile2');
+    if (f2 != null) return _stream(o, f2);
+    final f3 = _ref(desc, 'FontFile3');
+    if (f3 != null && RegExp(r'/Subtype\s*/OpenType').hasMatch(o.streamDicts[f3] ?? '')) {
+      final b = _stream(o, f3);
+      // only TrueType-outline OpenType can be rebuilt here
+      if (b != null && b.length > 4 && String.fromCharCodes(b.sublist(0, 4)) != 'OTTO') return b;
+    }
+    return null;
+  }
+
+  /// code -> unicode from a ToUnicode CMap stream.
+  static Map<int, int> _toUnicode(Uint8List? cmap) {
+    final m = <int, int>{};
+    if (cmap == null) return m;
+    final s = latin1.decode(cmap, allowInvalid: true);
+    int? uni(String hex) {
+      if (hex.length < 4) return hex.isEmpty ? null : int.parse(hex, radix: 16);
+      final units = [for (var i = 0; i + 4 <= hex.length; i += 4) int.parse(hex.substring(i, i + 4), radix: 16)];
+      final str = String.fromCharCodes(units);
+      final runes = str.runes.toList();
+      return runes.length == 1 ? runes.first : null; // skip ligatures
+    }
+
+    for (final sec in RegExp(r'beginbfchar([\s\S]*?)endbfchar').allMatches(s)) {
+      for (final p in RegExp(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>').allMatches(sec.group(1)!)) {
+        final u = uni(p.group(2)!);
+        if (u != null) m[int.parse(p.group(1)!, radix: 16)] = u;
+      }
+    }
+    for (final sec in RegExp(r'beginbfrange([\s\S]*?)endbfrange').allMatches(s)) {
+      final body = sec.group(1)!;
+      for (final p in RegExp(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<([0-9A-Fa-f]*)>|\[([^\]]*)\])').allMatches(body)) {
+        final a = int.parse(p.group(1)!, radix: 16), b = int.parse(p.group(2)!, radix: 16);
+        if (b - a > 5000) continue;
+        if (p.group(4) != null) {
+          final u0 = uni(p.group(4)!);
+          if (u0 == null) continue;
+          for (var c = a; c <= b; c++) {
+            m[c] = u0 + (c - a);
+          }
+        } else {
+          final items = RegExp(r'<([0-9A-Fa-f]*)>').allMatches(p.group(5)!).map((x) => uni(x.group(1)!)).toList();
+          for (var c = a; c <= b && c - a < items.length; c++) {
+            final u = items[c - a];
+            if (u != null) m[c] = u;
+          }
+        }
+      }
+    }
+    return m;
+  }
+
+  static const _winAnsi80 = [
+    0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+    0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
+  ];
+  static int _winAnsi(int c) => c >= 0x80 && c < 0xA0 ? _winAnsi80[c - 0x80] : c;
+
+  /// Simple TrueType font: unicode -> glyph via (ToUnicode | WinAnsi) and the font's own code cmap.
+  static (Uint8List, Map<int, int>)? _simpleFont(_Objects o, String d) {
+    final ttf = _program(o, _dictOf(o, _ref(d, 'FontDescriptor')));
+    if (ttf == null) return null;
+    final codeToGid = _codeCmap(ttf);
+    if (codeToGid.isEmpty) return null;
+    final tu = _toUnicode(_stream(o, _ref(d, 'ToUnicode')));
+    final uni = <int, int>{};
+    for (final e in codeToGid.entries) {
+      final u = tu[e.key] ?? (e.key >= 0x20 ? _winAnsi(e.key) : 0);
+      if (u > 0 && e.value != 0) uni.putIfAbsent(u, () => e.value);
+    }
+    return (ttf, uni);
+  }
+
+  /// Type0 / CIDFontType2: unicode -> glyph via ToUnicode (CID) and CIDToGIDMap.
+  static (Uint8List, Map<int, int>)? _cidFont(_Objects o, String d) {
+    final dm = RegExp(r'/DescendantFonts\s*\[\s*(\d+)\s+\d+\s+R').firstMatch(d);
+    String? cid;
+    if (dm != null) {
+      cid = _dictOf(o, int.parse(dm.group(1)!));
+    } else {
+      final arr = _ref(d, 'DescendantFonts');
+      final a = _dictOf(o, arr);
+      final inner = a == null ? null : RegExp(r'(\d+)\s+\d+\s+R').firstMatch(a);
+      cid = inner == null ? null : _dictOf(o, int.parse(inner.group(1)!));
+    }
+    if (cid == null || !RegExp(r'/Subtype\s*/CIDFontType2').hasMatch(cid)) return null;
+    final ttf = _program(o, _dictOf(o, _ref(cid, 'FontDescriptor')));
+    if (ttf == null) return null;
+    final tu = _toUnicode(_stream(o, _ref(d, 'ToUnicode')));
+    if (tu.isEmpty) return null;
+    Uint8List? map;
+    final mref = _ref(cid, 'CIDToGIDMap');
+    if (mref != null) map = _stream(o, mref);
+    final uni = <int, int>{};
+    for (final e in tu.entries) {
+      var gid = e.key;
+      if (map != null) {
+        if (e.key * 2 + 1 >= map.length) continue;
+        gid = (map[e.key * 2] << 8) | map[e.key * 2 + 1];
+      }
+      if (gid != 0) uni.putIfAbsent(e.value, () => gid);
+    }
+    return (ttf, uni);
+  }
+
+  /// code -> glyph from the font's own cmap ((3,0) symbol or (1,0) Mac Roman), for simple fonts.
+  static Map<int, int> _codeCmap(Uint8List b) {
+    final out = <int, int>{};
+    try {
+      final t = _tables(b);
+      final cm = t['cmap'];
+      if (cm == null) return out;
+      final bd = ByteData.sublistView(cm);
+      final n = bd.getUint16(2);
+      int? sym, mac;
+      for (var j = 0; j < n; j++) {
+        final r = 4 + 8 * j, pid = bd.getUint16(r), eid = bd.getUint16(r + 2), off = bd.getUint32(r + 4);
+        if (pid == 3 && eid == 0) sym ??= off;
+        if (pid == 1 && eid == 0) mac ??= off;
+        if (pid == 3 && eid == 1) sym ??= off;
+      }
+      final off = sym ?? mac;
+      if (off == null) return out;
+      final fmt = bd.getUint16(off);
+      if (fmt == 0) {
+        for (var c = 0; c < 256; c++) {
+          final g = cm[off + 6 + c];
+          if (g != 0) out[c] = g;
+        }
+      } else if (fmt == 4) {
+        final seg = bd.getUint16(off + 6) ~/ 2;
+        final ends = off + 14, starts = ends + seg * 2 + 2, deltas = starts + seg * 2, ranges = deltas + seg * 2;
+        for (var i = 0; i < seg; i++) {
+          final e = bd.getUint16(ends + 2 * i), s0 = bd.getUint16(starts + 2 * i), delta = bd.getInt16(deltas + 2 * i), ro = bd.getUint16(ranges + 2 * i);
+          for (var c = s0; c <= e && c != 0xFFFF; c++) {
+            int g;
+            if (ro == 0) {
+              g = (c + delta) & 0xFFFF;
+            } else {
+              final gp = ranges + 2 * i + ro + 2 * (c - s0);
+              if (gp + 1 >= cm.length) continue;
+              g = bd.getUint16(gp);
+              if (g != 0) g = (g + delta) & 0xFFFF;
+            }
+            if (g != 0) out[c >= 0xF000 && c <= 0xF0FF ? c - 0xF000 : c] = g;
+          }
+        }
+      } else if (fmt == 6) {
+        final first = bd.getUint16(off + 6), count = bd.getUint16(off + 8);
+        for (var i = 0; i < count; i++) {
+          final g = bd.getUint16(off + 10 + 2 * i), c = first + i;
+          if (g != 0) out[c >= 0xF000 && c <= 0xF0FF ? c - 0xF000 : c] = g;
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  static Map<String, Uint8List> _tables(Uint8List b) {
+    final bd = ByteData.sublistView(b);
+    final n = bd.getUint16(4), t = <String, Uint8List>{};
+    for (var i = 0; i < n; i++) {
+      final r = 12 + 16 * i;
+      final tag = String.fromCharCodes(b.sublist(r, r + 4));
+      final off = bd.getUint32(r + 8), len = bd.getUint32(r + 12);
+      if (off + len <= b.length) t[tag] = Uint8List.sublistView(b, off, off + len);
+    }
+    return t;
+  }
+
+  /// Rebuild a TrueType font with a Unicode cmap (and the tables PDF subsets often lack)
+  /// so that Flutter and Syncfusion can use it.
+  static Uint8List? rebuildFont(Uint8List ttf, Map<int, int> uniToGid, String name) {
+    try {
+      final t = Map<String, Uint8List>.of(_tables(ttf));
+      for (final need in ['glyf', 'loca', 'head', 'hhea', 'hmtx', 'maxp']) {
+        if (!t.containsKey(need)) return null;
+      }
+      final map = Map<int, int>.of(uniToGid)..removeWhere((u, g) => u > 0xFFFF || u < 0x20);
+      // make sure there is a space glyph: use an empty glyph if the subset has none
+      if (!map.containsKey(0x20)) {
+        final head = ByteData.sublistView(t['head']!), longLoca = head.getInt16(50) == 1;
+        final loca = ByteData.sublistView(t['loca']!), numGlyphs = ByteData.sublistView(t['maxp']!).getUint16(4);
+        for (var g = 1; g < numGlyphs; g++) {
+          final a = longLoca ? loca.getUint32(g * 4) : loca.getUint16(g * 2) * 2;
+          final b = longLoca ? loca.getUint32(g * 4 + 4) : loca.getUint16(g * 2 + 2) * 2;
+          if (a == b) {
+            map[0x20] = g;
+            break;
+          }
+        }
+      }
+      if (map.isEmpty) return null;
+      t['cmap'] = _cmap4(map);
+      t['post'] ??= _post();
+      t['name'] = _name(name);
+      t['OS/2'] ??= _os2(t, map, name);
+      return _assemble(t);
+    } catch (e) {
+      debugPrint('rebuild $name failed: $e');
+      return null;
+    }
+  }
+
+  static Uint8List _cmap4(Map<int, int> map) {
+    final codes = map.keys.toList()..sort();
+    // one segment per run of consecutive codes with consecutive glyphs
+    final segs = <List<int>>[]; // start, end, delta
+    for (final c in codes) {
+      final g = map[c]!;
+      if (segs.isNotEmpty && segs.last[1] == c - 1 && ((segs.last[1] + segs.last[2]) & 0xFFFF) + 1 == g) {
+        segs.last[1] = c;
+      } else {
+        segs.add([c, c, (g - c) & 0xFFFF]);
+      }
+    }
+    segs.add([0xFFFF, 0xFFFF, 1]);
+    final n = segs.length, len = 16 + 8 * n;
+    final b = ByteData(12 + len);
+    b.setUint16(0, 0);
+    b.setUint16(2, 1);
+    b.setUint16(4, 3);
+    b.setUint16(6, 1);
+    b.setUint32(8, 12);
+    var o = 12;
+    b.setUint16(o, 4);
+    b.setUint16(o + 2, len);
+    b.setUint16(o + 4, 0);
+    b.setUint16(o + 6, n * 2);
+    var p2 = 1, e = 0;
+    while (p2 * 2 <= n) {
+      p2 *= 2;
+      e++;
+    }
+    b.setUint16(o + 8, p2 * 2);
+    b.setUint16(o + 10, e);
+    b.setUint16(o + 12, n * 2 - p2 * 2);
+    o += 14;
+    for (var i = 0; i < n; i++) {
+      b.setUint16(o + 2 * i, segs[i][1]);
+    }
+    o += 2 * n + 2;
+    for (var i = 0; i < n; i++) {
+      b.setUint16(o + 2 * i, segs[i][0]);
+    }
+    o += 2 * n;
+    for (var i = 0; i < n; i++) {
+      b.setUint16(o + 2 * i, segs[i][2]);
+    }
+    // idRangeOffset all zero
+    return b.buffer.asUint8List();
+  }
+
+  static Uint8List _post() {
+    final b = ByteData(32);
+    b.setUint32(0, 0x00030000);
+    b.setInt16(8, -100);
+    b.setInt16(10, 50);
+    return b.buffer.asUint8List();
+  }
+
+  static Uint8List _name(String name) {
+    final clean = name.replaceAll(RegExp(r'[^A-Za-z0-9\-]'), '');
+    final strs = {1: clean, 2: 'Regular', 4: clean, 6: clean};
+    final data = BytesBuilder();
+    final recs = <List<int>>[];
+    for (final e in strs.entries) {
+      final u = <int>[];
+      for (final c in e.value.codeUnits) {
+        u
+          ..add(c >> 8)
+          ..add(c & 0xFF);
+      }
+      recs.add([e.key, data.length, u.length]);
+      data.add(u);
+    }
+    final b = ByteData(6 + 12 * recs.length);
+    b.setUint16(0, 0);
+    b.setUint16(2, recs.length);
+    b.setUint16(4, 6 + 12 * recs.length);
+    for (var i = 0; i < recs.length; i++) {
+      final r = 6 + 12 * i;
+      b.setUint16(r, 3);
+      b.setUint16(r + 2, 1);
+      b.setUint16(r + 4, 0x409);
+      b.setUint16(r + 6, recs[i][0]);
+      b.setUint16(r + 8, recs[i][2]);
+      b.setUint16(r + 10, recs[i][1]);
+    }
+    return Uint8List.fromList([...b.buffer.asUint8List(), ...data.toBytes()]);
+  }
+
+  static Uint8List _os2(Map<String, Uint8List> t, Map<int, int> map, String name) {
+    final hhea = ByteData.sublistView(t['hhea']!);
+    final asc = hhea.getInt16(4), desc = hhea.getInt16(6), gap = hhea.getInt16(8);
+    final bold = RegExp(r'bold|black|heavy', caseSensitive: false).hasMatch(name);
+    final italic = RegExp(r'italic|oblique', caseSensitive: false).hasMatch(name);
+    final codes = map.keys.toList()..sort();
+    final b = ByteData(96);
+    b.setUint16(0, 4);
+    b.setInt16(2, 500);
+    b.setUint16(4, bold ? 700 : 400);
+    b.setUint16(6, 5);
+    b.setUint32(42, 1); // ulUnicodeRange1: Basic Latin
+    b.setUint8(58, 0x4E);
+    b.setUint8(59, 0x4F);
+    b.setUint8(60, 0x4E);
+    b.setUint8(61, 0x45);
+    b.setUint16(62, (italic ? 0x01 : 0) | (bold ? 0x20 : 0) | (!bold && !italic ? 0x40 : 0));
+    b.setUint16(64, codes.first);
+    b.setUint16(66, codes.last);
+    b.setInt16(68, asc);
+    b.setInt16(70, desc);
+    b.setInt16(72, gap);
+    b.setUint16(74, asc);
+    b.setUint16(76, -desc);
+    b.setUint32(78, 1);
+    b.setInt16(86, (asc * .5).round());
+    b.setInt16(88, (asc * .7).round());
+    b.setUint16(92, 0x20);
+    b.setUint16(94, 1);
+    return b.buffer.asUint8List();
+  }
+
+  static Uint8List _assemble(Map<String, Uint8List> t) {
+    final tags = t.keys.toList()..sort();
+    final n = tags.length;
+    var p2 = 1, e = 0;
+    while (p2 * 2 <= n) {
+      p2 *= 2;
+      e++;
+    }
+    final headerLen = 12 + 16 * n;
+    var off = headerLen;
+    final offsets = <int>[];
+    for (final tag in tags) {
+      offsets.add(off);
+      off += (t[tag]!.length + 3) & ~3;
+    }
+    final out = Uint8List(off);
+    final bd = ByteData.sublistView(out);
+    bd.setUint32(0, 0x00010000);
+    bd.setUint16(4, n);
+    bd.setUint16(6, p2 * 16);
+    bd.setUint16(8, e);
+    bd.setUint16(10, n * 16 - p2 * 16);
+    for (var i = 0; i < n; i++) {
+      final data = t[tags[i]]!;
+      out.setRange(offsets[i], offsets[i] + data.length, data);
+      var sum = 0;
+      for (var k = 0; k < data.length; k += 4) {
+        var v = 0;
+        for (var j = 0; j < 4; j++) {
+          v = (v << 8) | (k + j < data.length ? data[k + j] : 0);
+        }
+        sum = (sum + v) & 0xFFFFFFFF;
+      }
+      final r = 12 + 16 * i;
+      for (var j = 0; j < 4; j++) {
+        out[r + j] = tags[i].codeUnitAt(j);
+      }
+      bd.setUint32(r + 4, sum);
+      bd.setUint32(r + 8, offsets[i]);
+      bd.setUint32(r + 12, data.length);
+    }
+    final hi = tags.indexOf('head');
+    if (hi >= 0) bd.setUint32(offsets[hi] + 8, 0); // checkSumAdjustment not recomputed
     return out;
   }
 

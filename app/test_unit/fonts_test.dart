@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf_editor/fonts.dart';
@@ -10,20 +12,37 @@ void main() {
     test('fonts and text lines in $name', () async {
       final bytes = await File('test_unit/fixtures/$name').readAsBytes();
       final fonts = await PdfFontExtractor.extract(bytes);
+      final d = sf.PdfDocument(inputBytes: bytes);
+      final lines = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: 0, endPageIndex: 0);
       for (final e in fonts.entries) {
         final f = e.value;
         final pf = f.pdfFont(12);
-        // ignore: avoid_print
-        print('$name font ${e.key} name=${f.name} glyphs=${f.codepoints.length} pdfUsable=${pf != null} flutterFamily=${f.family} '
-            'width("Hello")=${pf?.measureString('Hello').width.toStringAsFixed(2)}');
+        print('$name FONT ${e.key} name=${f.name} glyphs=${f.codepoints.length} space=${f.codepoints.contains(32)} '
+            'pdfUsable=${pf != null} flutterFamily=${f.family} width("Ae")=${pf?.measureString('Ae').width.toStringAsFixed(2)}');
       }
-      final d = sf.PdfDocument(inputBytes: bytes);
-      final lines = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: 0, endPageIndex: 0);
+      // Round trip: redraw every line with its matched document font, save, extract again.
+      final out = sf.PdfDocument();
+      final page = out.pages.add();
       for (final l in lines) {
         final n = normFontName(l.fontName);
-        // ignore: avoid_print
-        print('$name line "${l.text}" bounds=${l.bounds} font=${l.fontName} norm=$n size=${l.fontSize} style=${l.fontStyle} match=${fonts.containsKey(n) || fonts.keys.any((k) => k.startsWith(n) || n.startsWith(k))}');
+        final key = fonts.keys.where((k) => k == n || k.startsWith(n) || n.startsWith(k)).firstOrNull;
+        final f = key == null ? null : fonts[key];
+        final covers = f?.covers(l.text) ?? false;
+        print('$name LINE "${l.text}" bounds=${l.bounds} font=${l.fontName} size=${l.fontSize} style=${l.fontStyle} match=$key covers=$covers');
+        if (f != null && covers) {
+          final pf = f.pdfFont(l.fontSize);
+          if (pf != null) {
+            final w = pf.measureString(l.text).width;
+            print('   width original=${l.bounds.width.toStringAsFixed(1)} docfont=${w.toStringAsFixed(1)}');
+            page.graphics.drawString(l.text, pf, bounds: Rect.fromLTWH(l.bounds.left, l.bounds.top, 0, 0));
+          }
+        }
       }
+      final saved = Uint8List.fromList(await out.save());
+      out.dispose();
+      final back = sf.PdfDocument(inputBytes: saved);
+      print('$name ROUNDTRIP "${sf.PdfTextExtractor(back).extractText().replaceAll('\n', ' | ')}"');
+      back.dispose();
       d.dispose();
       expect(lines, isNotEmpty);
     });

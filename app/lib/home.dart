@@ -633,7 +633,7 @@ class _HomeState extends State<Home> {
     DocFont? df;
     if (!l.ocr) {
       try {
-        df = await s.docFontFor(p.src, l.font);
+        df = await s.docFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
       } catch (_) {}
     }
     final size = double.parse(l.size.toStringAsFixed(2));

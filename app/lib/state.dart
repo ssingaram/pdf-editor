@@ -235,16 +235,24 @@ class EditorState extends ChangeNotifier {
     });
   }
 
-  /// The embedded font of a source that matches [fontName], if it can be reused.
-  Future<DocFont?> docFontFor(int src, String fontName) async {
+  /// The embedded font of a source that matches [fontName] (and its style), if it can be reused.
+  Future<DocFont?> docFontFor(int src, String fontName, {bool bold = false, bool italic = false}) async {
     final fonts = docFonts[src] ??= await PdfFontExtractor.extract(sources[src].bytes);
     final n = normFontName(fontName);
     if (n.isEmpty) return null;
     if (fonts[n] != null) return fonts[n];
-    for (final e in fonts.entries) {
-      if (e.key.startsWith(n) || n.startsWith(e.key)) return e.value;
+    String? best;
+    var bestScore = -1 << 30;
+    for (final k in fonts.keys) {
+      if (!(k.startsWith(n) || n.startsWith(k))) continue;
+      final kb = RegExp(r'bold|black|heavy|semibold|demi').hasMatch(k), ki = RegExp(r'italic|oblique').hasMatch(k);
+      final score = (kb == bold ? 10 : 0) + (ki == italic ? 10 : 0) - (k.length - n.length).abs();
+      if (score > bestScore) {
+        bestScore = score;
+        best = k;
+      }
     }
-    return null;
+    return best == null ? null : fonts[best];
   }
 
   DocFont? docFontByKey(String? k) {
