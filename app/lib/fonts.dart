@@ -501,7 +501,7 @@ class PdfFontExtractor {
         var ds = si + 6;
         if (ds < text.length && text.codeUnitAt(ds) == 13) ds++;
         if (ds < text.length && text.codeUnitAt(ds) == 10) ds++;
-        final lenM = RegExp(r'/Length\s+(\d+)(?!\s+\d+\s+R)').firstMatch(dict);
+        final lenM = RegExp(r'/Length\s+(\d+)\b(?!\s+\d+\s+R)').firstMatch(dict);
         int de;
         if (lenM != null && ds + int.parse(lenM.group(1)!) <= b.length) {
           de = ds + int.parse(lenM.group(1)!);
