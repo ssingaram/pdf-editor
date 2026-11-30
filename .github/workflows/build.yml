@@ -39,7 +39,7 @@ jobs:
         with: { channel: stable, cache: true }
       - run: flutter create --platforms=android --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python3 ci/patch_platforms.py android
-      - run: flutter pub get && dart run flutter_launcher_icons
+      - run: flutter pub get && dart run flutter_launcher_icons -f icons/android.yaml
       - run: flutter build apk --release --build-name=$APP_VERSION --build-number=${{ github.run_number }}
       - run: cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PDF-Editor-Android.apk"
       - uses: actions/upload-artifact@v4
@@ -55,7 +55,7 @@ jobs:
         with: { channel: stable, cache: true }
       - run: flutter create --platforms=windows --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python ci/patch_platforms.py windows
-      - run: flutter pub get; dart run flutter_launcher_icons
+      - run: flutter pub get; dart run flutter_launcher_icons -f icons/windows.yaml
       - run: flutter build windows --release --build-name=$env:APP_VERSION --build-number=${{ github.run_number }}
       - name: Installer and portable zip
         run: |
@@ -77,7 +77,7 @@ jobs:
         with: { channel: stable, cache: true }
       - run: flutter create --platforms=macos --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python3 ci/patch_platforms.py macos
-      - run: flutter pub get && dart run flutter_launcher_icons
+      - run: flutter pub get && dart run flutter_launcher_icons -f icons/macos.yaml
       - run: flutter build macos --release --build-name=$APP_VERSION --build-number=${{ github.run_number }}
       - name: Zip app
         run: |
