@@ -127,7 +127,7 @@ Future<Uint8List> cropPng(Uint8List png, Rect r) async {
   final rec = ui.PictureRecorder();
   final c = ui.Canvas(rec);
   final rr = Rect.fromLTRB(r.left.clamp(0, src.width.toDouble()), r.top.clamp(0, src.height.toDouble()), r.right.clamp(0, src.width.toDouble()), r.bottom.clamp(0, src.height.toDouble()));
-  c.drawColor(const Color(0xFFFFFFFF), BlendMode.src);
+  c.drawColor(const Color(0xFFFFFFFF), ui.BlendMode.src);
   c.drawImageRect(src, rr, Rect.fromLTWH(0, 0, rr.width, rr.height), ui.Paint());
   final out = await rec.endRecording().toImage(rr.width.ceil().clamp(1, 20000), rr.height.ceil().clamp(1, 20000));
   final bd = await out.toByteData(format: ui.ImageByteFormat.png);
