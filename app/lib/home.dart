@@ -1135,7 +1135,6 @@ class _HomeState extends State<Home> {
     final t = s.tool;
     final kind = a?.type;
     final children = <Widget>[];
-    void gap([double w = 8]) => children.add(SizedBox(width: w));
     Widget btn(IconData i, String tip, VoidCallback? on, {bool active = false}) => IconButton(
         tooltip: tip,
         isSelected: active,
@@ -1196,7 +1195,7 @@ class _HomeState extends State<Home> {
           btn(Icons.download_outlined, 'Save image as file', () => _saveImage(a)),
           btn(Icons.settings_backup_restore, 'Revert to original', a.origKey != null && a.origKey != a.imageKey ? () => _revertImage(a) : null),
           btn(Icons.delete_outline, 'Delete', _deleteSel),
-          gap(10),
+          gapW(10),
           Text('Drag to move · corners resize · top dot rotates', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ]);
       }
@@ -1236,7 +1235,7 @@ class _HomeState extends State<Home> {
             if (v == 'doc' && docF != null) x.fallback = docF.missing(x.text).isNotEmpty;
           }, () => s.font = v ?? s.font),
         ),
-        gap(),
+        gapW(8),
         SizedBox(
           width: 64,
           child: TextField(
@@ -1251,15 +1250,15 @@ class _HomeState extends State<Home> {
             },
           ),
         ),
-        gap(),
+        gapW(8),
         btn(Icons.format_bold, 'Bold', a != null && a.font == 'doc' && !a.fallback ? null : () => setT((x) => x.bold = !x.bold, () => s.bold = !s.bold),
             active: a?.bold ?? s.bold),
         btn(Icons.format_italic, 'Italic', a != null && a.font == 'doc' && !a.fallback ? null : () => setT((x) => x.italic = !x.italic, () => s.italic = !s.italic),
             active: a?.italic ?? s.italic),
-        gap(),
+        gapW(8),
         ..._swatches(a?.color ?? s.color, (c) => setT((x) => x.color = c, () => s.color = c)).expand((w) => [w, const SizedBox(width: 5)]),
-        if (a != null) ...[gap(), btn(Icons.delete_outline, 'Delete', _deleteSel)],
-        gap(12),
+        if (a != null) ...[gapW(8), btn(Icons.delete_outline, 'Delete', _deleteSel)],
+        gapW(12),
         if (a != null && a.font == 'doc')
           Text(a.fallback ? 'PDF font lacks some characters — width-matched standard font' : 'Using the document’s own font',
               style: TextStyle(color: a.fallback ? accent : Theme.of(context).colorScheme.onSurfaceVariant))
@@ -1333,7 +1332,7 @@ class _HomeState extends State<Home> {
               Tool.imgarea: 'Drag around a picture in the PDF to edit, replace or save it',
             }[t];
       if (s.hasDoc && hint != null) {
-        gap(16);
+        children.add(gapW(16));
         children.add(Text(hint, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)));
       }
     }
