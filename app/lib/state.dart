@@ -7,12 +7,13 @@ import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import 'fonts.dart';
+import 'image_edit.dart';
 import 'ocr.dart';
 
 /// Annotation kinds the editor can add.
 enum AType { text, highlight, pen, rect, line, whiteout, image }
 
-enum Tool { select, edittext, text, highlight, pen, rect, line, whiteout, signature, image, ocr }
+enum Tool { select, edittext, text, highlight, pen, rect, line, whiteout, signature, image, imgarea, ocr }
 
 /// One annotation. All geometry is in UNROTATED page points (top-left origin),
 /// i.e. the page as stored in the file, before any /Rotate. Text and images are
@@ -22,7 +23,8 @@ class Annot {
   Annot({required this.id, required this.type, this.a = Offset.zero, this.b = Offset.zero, List<Offset>? pts,
       this.color = const Color(0xFFD6342C), this.width = 2, this.text = '', this.size = 14, this.bold = false,
       this.italic = false, this.font = 'sans', this.imageKey, this.w = 0, this.h = 0,
-      this.fam = 'sans', this.docFont, this.lsDoc = 0, this.wsDoc = 0, this.lsStd = 0, this.fallback = false, this.link})
+      this.fam = 'sans', this.docFont, this.lsDoc = 0, this.wsDoc = 0, this.lsStd = 0, this.fallback = false, this.link,
+      this.origKey, this.ip, this.opacity = 1})
       : pts = pts ?? <Offset>[];
   final int id;
   final AType type;
@@ -44,10 +46,15 @@ class Annot {
   double lsDoc, wsDoc, lsStd;
   bool fallback;
   int? link; // id of the whiteout that belongs to this edited text
+  // Images: [origKey] is the unedited picture, [ip] the adjustments applied to get [imageKey].
+  String? origKey;
+  ImgParams? ip;
+  double opacity;
 
   Annot copy() => Annot(id: id, type: type, a: a, b: b, pts: List.of(pts), color: color, width: width, text: text,
       size: size, bold: bold, italic: italic, font: font, imageKey: imageKey, w: w, h: h,
-      fam: fam, docFont: docFont, lsDoc: lsDoc, wsDoc: wsDoc, lsStd: lsStd, fallback: fallback, link: link);
+      fam: fam, docFont: docFont, lsDoc: lsDoc, wsDoc: wsDoc, lsStd: lsStd, fallback: fallback, link: link,
+      origKey: origKey, ip: ip?.copy(), opacity: opacity);
 
   Rect get rect => Rect.fromPoints(a, b);
 
@@ -100,6 +107,9 @@ extension on Annot {
     wsDoc = o.wsDoc;
     lsStd = o.lsStd;
     fallback = o.fallback;
+    origKey = o.origKey;
+    ip = o.ip?.copy();
+    opacity = o.opacity;
   }
 }
 
