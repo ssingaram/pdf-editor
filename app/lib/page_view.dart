@@ -426,6 +426,7 @@ class _PageWidgetState extends State<PageWidget> {
 
   void _ensureImage(double zoom) {
     if (p.src < 0) return;
+    if (s.pinching && _img != null) return; // scale the current image until the pinch ends
     final dpr = MediaQuery.of(context).devicePixelRatio;
     final want = (s.baseSize(p).width * zoom * dpr).clamp(64, 4000);
     final bucket = (want / 128).ceil() * 128; // re-render in steps
@@ -550,8 +551,33 @@ class _PageWidgetState extends State<PageWidget> {
     }
   }
 
+  /// Abandon the gesture in progress (a second finger started a pinch-zoom).
+  void _cancelGesture() {
+    if (_drag != null && _orig != null && _mode != _Drag.paint && _mode != _Drag.crop) {
+      _drag!
+        ..a = _orig!.a
+        ..b = _orig!.b
+        ..pts = List.of(_orig!.pts)
+        ..w = _orig!.w
+        ..h = _orig!.h
+        ..angle = _orig!.angle;
+    }
+    _down = null;
+    _draft = null;
+    _drag = null;
+    _orig = null;
+    _stroke = null;
+    _mode = _Drag.none;
+    if (mounted) setState(() {});
+  }
+
   void _onDown(PointerDownEvent e) {
     if (e.buttons > 1 && e.kind == ui.PointerDeviceKind.mouse) return;
+    if (s.pinching) return;
+    if (_down != null) {
+      _cancelGesture(); // second finger on this page: it's a pinch
+      return;
+    }
     final pt = _pt(e.localPosition), tol = 8 / s.zoom;
     if (s.editingText != null) {
       widget.onEndEdit();
@@ -604,6 +630,10 @@ class _PageWidgetState extends State<PageWidget> {
 
   void _onMove(PointerMoveEvent e) {
     if (_down == null) return;
+    if (s.pinching) {
+      _cancelGesture();
+      return;
+    }
     final pt = _pt(e.localPosition);
     if ((pt - _down!).distance * s.zoom > 3) _moved = true;
     if (_drag != null && _orig != null) {

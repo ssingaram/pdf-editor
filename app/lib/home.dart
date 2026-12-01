@@ -305,15 +305,60 @@ class _HomeState extends State<Home> {
     s.touch();
   }
 
-  void _setZoom(double z) {
-    final cur = s.currentPage;
-    final top = _pageTop(cur);
-    final off = _scroll.hasClients ? (_scroll.offset - top) / s.zoom : 0.0;
-    s.zoom = z.clamp(.25, 5.0);
+  final ScrollController _hscroll = ScrollController();
+  Size _viewport = Size.zero;
+
+  /// Zoom around the centre of the view (buttons, keys).
+  void _setZoom(double z) => _zoomAt(z, Offset(_viewport.width / 2, _viewport.height / 2));
+
+  /// Zoom keeping the content under [focal] (viewport coordinates) in place. Works while editing.
+  void _zoomAt(double z, Offset focal) {
+    if (!s.hasDoc) return;
+    final old = s.zoom, nz = z.clamp(.25, 5.0);
+    if ((nz - old).abs() < 1e-4) return;
+    final k = nz / old;
+    final vy = _scroll.hasClients ? _scroll.offset : 0.0, vx = _hscroll.hasClients ? _hscroll.offset : 0.0;
+    final ny = (vy + focal.dy - _gap) * k + _gap - focal.dy, nx = (vx + focal.dx) * k - focal.dx;
+    s.zoom = nz;
     s.touch();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) _scroll.jumpTo(math.max(0, _pageTop(cur) + off * s.zoom));
+      if (_scroll.hasClients) _scroll.jumpTo(ny.clamp(0.0, _scroll.position.maxScrollExtent));
+      if (_hscroll.hasClients) _hscroll.jumpTo(nx.clamp(0.0, _hscroll.position.maxScrollExtent));
     });
+  }
+
+  // two-finger pinch (touch screens)
+  final Map<int, Offset> _touches = {};
+  double _pinchDist = 0, _pinchZoom = 1, _panZoom = 1;
+
+  void _pinchDown(PointerDownEvent e) {
+    if (e.kind != PointerDeviceKind.touch && e.kind != PointerDeviceKind.stylus) return;
+    _touches[e.pointer] = e.localPosition;
+    if (_touches.length == 2) {
+      final p = _touches.values.toList();
+      _pinchDist = (p[0] - p[1]).distance;
+      _pinchZoom = s.zoom;
+      s.pinching = true;
+      s.scrollLocked = true;
+      s.touch();
+    }
+  }
+
+  void _pinchMove(PointerMoveEvent e) {
+    if (!_touches.containsKey(e.pointer)) return;
+    _touches[e.pointer] = e.localPosition;
+    if (!s.pinching || _touches.length < 2 || _pinchDist < 10) return;
+    final p = _touches.values.toList();
+    _zoomAt(_pinchZoom * (p[0] - p[1]).distance / _pinchDist, (p[0] + p[1]) / 2);
+  }
+
+  void _pinchUp(int pointer) {
+    _touches.remove(pointer);
+    if (_touches.length < 2 && s.pinching) {
+      s.pinching = false;
+      s.scrollLocked = false;
+      s.touch(); // re-render pages sharply at the new zoom
+    }
   }
 
   bool get _wide => MediaQuery.of(context).size.width > 760;
@@ -1086,7 +1131,7 @@ class _HomeState extends State<Home> {
 
   Widget _toolbar() {
     final has = s.hasDoc;
-    return Material(
+    return TextFieldTapRegion(child: Material(
       color: Theme.of(context).colorScheme.surface,
       elevation: 1,
       child: SizedBox(
@@ -1127,7 +1172,7 @@ class _HomeState extends State<Home> {
           ]),
         ),
       ),
-    );
+    ));
   }
 
   Widget _propsBar() {
@@ -1707,15 +1752,30 @@ class _HomeState extends State<Home> {
       );
     }
     final maxW = s.pages.map((p) => s.viewSize(p).width).reduce(math.max) * s.zoom;
-    return Listener(
+    return LayoutBuilder(builder: (context, box) {
+      _viewport = Size(box.maxWidth, box.maxHeight);
+      return Listener(
       onPointerSignal: (e) {
         if (e is PointerScrollEvent && (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed)) {
-          _setZoom(s.zoom * (e.scrollDelta.dy < 0 ? 1.1 : 1 / 1.1));
+          GestureBinding.instance.pointerSignalResolver.register(e, (ev) {
+            _zoomAt(s.zoom * ((ev as PointerScrollEvent).scrollDelta.dy < 0 ? 1.1 : 1 / 1.1), ev.localPosition);
+          });
+        } else if (e is PointerScaleEvent) {
+          _zoomAt(s.zoom * e.scale, e.localPosition);
         }
       },
+      onPointerPanZoomStart: (e) => _panZoom = s.zoom,
+      onPointerPanZoomUpdate: (e) {
+        if ((e.scale - 1).abs() > .01) _zoomAt(_panZoom * e.scale, e.localPosition);
+      },
+      onPointerDown: _pinchDown,
+      onPointerMove: _pinchMove,
+      onPointerUp: (e) => _pinchUp(e.pointer),
+      onPointerCancel: (e) => _pinchUp(e.pointer),
       child: Scrollbar(
         controller: _scroll,
         child: SingleChildScrollView(
+          controller: _hscroll,
           scrollDirection: Axis.horizontal,
           physics: s.scrollLocked ? const NeverScrollableScrollPhysics() : null,
           child: SizedBox(
@@ -1746,7 +1806,22 @@ class _HomeState extends State<Home> {
         ),
       ),
     );
+    });
   }
+
+  Widget _zoomControl() => TextFieldTapRegion(
+        child: Material(
+          elevation: 2,
+          borderRadius: BorderRadius.circular(22),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(tooltip: 'Zoom out (Ctrl −)', visualDensity: VisualDensity.compact, onPressed: () => _setZoom(s.zoom / 1.2), icon: const Icon(Icons.zoom_out)),
+            GestureDetector(
+                onTap: _fitWidth,
+                child: SizedBox(width: 46, child: Text('${(s.zoom * 100).round()}%', textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)))),
+            IconButton(tooltip: 'Zoom in (Ctrl +)', visualDensity: VisualDensity.compact, onPressed: () => _setZoom(s.zoom * 1.2), icon: const Icon(Icons.zoom_in)),
+          ]),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1759,9 +1834,8 @@ class _HomeState extends State<Home> {
           if (wide && _sideOpen && s.hasDoc) ...[_sidebar(), const VerticalDivider(width: 1)],
           Expanded(
             child: Stack(children: [
-              if (s.panel != null && s.selected?.type == AType.image && !wide)
-                Positioned(left: 0, right: 0, bottom: 0, height: 300, child: Material(elevation: 8, child: _imagePanel())),
               Positioned.fill(child: ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: .5), child: _viewer())),
+              if (s.hasDoc) Positioned(left: 16, bottom: 12, child: _zoomControl()),
               if (s.hasDoc)
                 Positioned(
                   right: 16,
@@ -1772,6 +1846,8 @@ class _HomeState extends State<Home> {
                     child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6), child: Text('Page ${s.currentPage + 1} of ${s.pages.length}')),
                   ),
                 ),
+              if (s.panel != null && s.selected?.type == AType.image && !wide)
+                Positioned(left: 0, right: 0, bottom: 0, height: 300, child: Material(elevation: 8, child: _imagePanel())),
             ]),
           ),
           if (s.panel != null && s.selected?.type == AType.image && wide) ...[const VerticalDivider(width: 1), SizedBox(width: 300, child: _imagePanel())],
@@ -1787,6 +1863,16 @@ class _HomeState extends State<Home> {
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () => s.editingText == null ? s.undo() : null,
         const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () => s.editingText == null ? s.undo() : null,
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): s.redo,
+        const SingleActivator(LogicalKeyboardKey.equal, control: true): () => _setZoom(s.zoom * 1.2),
+        const SingleActivator(LogicalKeyboardKey.equal, control: true, shift: true): () => _setZoom(s.zoom * 1.2),
+        const SingleActivator(LogicalKeyboardKey.numpadAdd, control: true): () => _setZoom(s.zoom * 1.2),
+        const SingleActivator(LogicalKeyboardKey.minus, control: true): () => _setZoom(s.zoom / 1.2),
+        const SingleActivator(LogicalKeyboardKey.numpadSubtract, control: true): () => _setZoom(s.zoom / 1.2),
+        const SingleActivator(LogicalKeyboardKey.digit0, control: true): _fitWidth,
+        const SingleActivator(LogicalKeyboardKey.equal, meta: true): () => _setZoom(s.zoom * 1.2),
+        const SingleActivator(LogicalKeyboardKey.equal, meta: true, shift: true): () => _setZoom(s.zoom * 1.2),
+        const SingleActivator(LogicalKeyboardKey.minus, meta: true): () => _setZoom(s.zoom / 1.2),
+        const SingleActivator(LogicalKeyboardKey.digit0, meta: true): _fitWidth,
         const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true): s.redo,
         const SingleActivator(LogicalKeyboardKey.delete): () => s.editingText == null ? _deleteSel() : null,
         const SingleActivator(LogicalKeyboardKey.backspace): () => s.editingText == null ? _deleteSel() : null,

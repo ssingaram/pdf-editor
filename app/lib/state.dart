@@ -206,6 +206,7 @@ class EditorState extends ChangeNotifier {
   double zoom = 1;
   bool changed = false;
   bool scrollLocked = false;
+  bool pinching = false; // two-finger zoom in progress
   String title = 'PDF Editor';
   int currentPage = 0;
 
