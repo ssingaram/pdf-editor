@@ -90,5 +90,7 @@ void main() {
     print('PDF picture lifted: ${pics.map((x) => '${x.a} ${x.w}x${x.h}').toList()} sel=${s.sel}');
     expect(pics, hasLength(1));
     expect(pics.first.a.dx, closeTo(rects.first.left + 80, 3));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
   });
 }
