@@ -1,21 +1,16 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf_editor/home.dart';
 import 'package:pdf_editor/page_view.dart';
 import 'package:pdf_editor/state.dart';
-import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   SharedPreferences.setMockInitialValues({});
-  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (call) async => Directory.systemTemp.path);
 
   Future<void> drag(WidgetTester tester, Offset from, Offset step, {int n = 10, PointerDeviceKind kind = PointerDeviceKind.mouse}) async {
     final g = await tester.startGesture(from, kind: kind, buttons: kPrimaryButton);
@@ -59,11 +54,6 @@ void main() {
   testWidgets('pick up a picture of the PDF and move it', (tester) async {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
-    try {
-      pdfrxFlutterInitialize();
-    } catch (e) {
-      print('PDFRX init: $e');
-    }
     final s = EditorState();
     await tester.pumpWidget(MaterialApp(home: Home(s: s)));
     await tester.pump();

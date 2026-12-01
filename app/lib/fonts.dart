@@ -101,14 +101,69 @@ class PdfFontExtractor {
     if (num == null) return null;
     final raw = o.streams[num], sd = o.streamDicts[num];
     if (raw == null || sd == null) return null;
-    if (sd.contains('/FlateDecode')) {
-      try {
-        return Uint8List.fromList(ZLibCodec().decode(raw));
-      } catch (_) {
-        return null;
+    final fm = RegExp(r'/Filter\s*(\[[^\]]*\]|/\w+)').firstMatch(sd);
+    final filters = fm == null ? const <String>[] : RegExp(r'/(\w+)').allMatches(fm.group(1)!).map((m) => m.group(1)!).toList();
+    Uint8List data = raw;
+    try {
+      for (final f in filters) {
+        switch (f) {
+          case 'FlateDecode' || 'Fl':
+            data = Uint8List.fromList(ZLibCodec(raw: false).decode(data));
+          case 'ASCII85Decode' || 'A85':
+            data = _a85(data);
+          case 'ASCIIHexDecode' || 'AHx':
+            data = _ahx(data);
+          default:
+            return data; // image codecs etc.: leave as is
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    return data;
+  }
+
+  static Uint8List _a85(Uint8List b) {
+    final out = BytesBuilder();
+    final grp = <int>[];
+    var i = 0;
+    if (b.length > 1 && b[0] == 60 && b[1] == 126) i = 2; // <~
+    for (; i < b.length; i++) {
+      final c = b[i];
+      if (c == 126) break; // ~>
+      if (c <= 32) continue;
+      if (c == 122 && grp.isEmpty) {
+        out.add([0, 0, 0, 0]);
+        continue;
+      }
+      grp.add(c - 33);
+      if (grp.length == 5) {
+        var v = 0;
+        for (final g in grp) {
+          v = v * 85 + g;
+        }
+        out.add([(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255]);
+        grp.clear();
       }
     }
-    return raw;
+    if (grp.isNotEmpty) {
+      final n = grp.length;
+      while (grp.length < 5) {
+        grp.add(84);
+      }
+      var v = 0;
+      for (final g in grp) {
+        v = v * 85 + g;
+      }
+      out.add([(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255].sublist(0, n - 1));
+    }
+    return out.toBytes();
+  }
+
+  static Uint8List _ahx(Uint8List b) {
+    final hex = String.fromCharCodes(b.where((c) => c > 32 && c != 62));
+    final s = hex.length.isOdd ? '${hex}0' : hex;
+    return Uint8List.fromList([for (var i = 0; i + 1 < s.length; i += 2) int.parse(s.substring(i, i + 2), radix: 16)]);
   }
 
   /// Font program of a FontDescriptor (TrueType only).
