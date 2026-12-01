@@ -126,6 +126,59 @@ class TLine {
   final bool bold, italic, ocr;
 }
 
+bool _isBold(String f, List<sf.PdfFontStyle> st) => st.contains(sf.PdfFontStyle.bold) || RegExp(r'bold|black|heavy|semibold', caseSensitive: false).hasMatch(f);
+bool _isItalic(String f, List<sf.PdfFontStyle> st) => st.contains(sf.PdfFontStyle.italic) || RegExp(r'italic|oblique', caseSensitive: false).hasMatch(f);
+
+/// A word's text with the spaces put back that the PDF only expresses as gaps
+/// between glyphs (no space character), as many PDF producers do.
+String wordText(sf.TextWord w, double size) {
+  final raw = w.text.trim();
+  final gs = w.glyphs;
+  if (gs.length < 2) return raw;
+  final b = StringBuffer();
+  sf.TextGlyph? prev;
+  for (final g in gs) {
+    if (prev != null && g.text.trim().isNotEmpty && prev.text.trim().isNotEmpty && g.bounds.left - prev.bounds.right > size * .2) b.write(' ');
+    b.write(g.text);
+    prev = g;
+  }
+  final t = b.toString().trim().replaceAll(RegExp(r'\s{2,}'), ' ');
+  String bare(String x) => x.replaceAll(RegExp(r'\s'), '');
+  return bare(t) == bare(raw) ? t : raw;
+}
+
+/// Editable lines: each extracted line split into runs of words that share a font, size and style.
+List<TLine> buildLines(List<sf.TextLine> ex) {
+  final out = <TLine>[];
+  for (final l in ex) {
+    final words = l.wordCollection.where((w) => w.text.trim().isNotEmpty).toList();
+    if (words.isEmpty) continue;
+    double sizeOf(sf.TextWord w) => plausibleSize(w.fontSize, w.bounds.height);
+    var run = <sf.TextWord>[words.first];
+    void flush() {
+      final f = run.first;
+      final b = run.map((w) => w.bounds).reduce((a, c) => a.expandToInclude(c));
+      final size = plausibleSize(f.fontSize, b.height);
+      final text = run.map((w) => wordText(w, size)).join(' ');
+      out.add(TLine(text: text, bounds: b, size: size, font: f.fontName, bold: _isBold(f.fontName, f.fontStyle), italic: _isItalic(f.fontName, f.fontStyle)));
+    }
+
+    for (final w in words.skip(1)) {
+      final f = run.last;
+      final same = w.fontName == f.fontName && (w.fontSize - f.fontSize).abs() < .3 && _isBold(w.fontName, w.fontStyle) == _isBold(f.fontName, f.fontStyle) &&
+          _isItalic(w.fontName, w.fontStyle) == _isItalic(f.fontName, f.fontStyle) && (w.bounds.left - f.bounds.right) < sizeOf(f) * 1.5;
+      if (same) {
+        run.add(w);
+      } else {
+        flush();
+        run = [w];
+      }
+    }
+    flush();
+  }
+  return out;
+}
+
 /// The reported font size can be wrong when a PDF scales text with its text matrix
 /// (e.g. browser "print to PDF": size 1 font scaled up). The line's height on the page
 /// is reliable, so use it whenever the reported size disagrees with it.
@@ -262,35 +315,7 @@ class EditorState extends ChangeNotifier {
       try {
         final d = _sfDocs[p.src] ??= sf.PdfDocument(inputBytes: sources[p.src].bytes);
         final ex = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: p.index, endPageIndex: p.index);
-        final out = <TLine>[];
-        bool isBold(String f, List<sf.PdfFontStyle> st) => st.contains(sf.PdfFontStyle.bold) || RegExp(r'bold|black|heavy|semibold', caseSensitive: false).hasMatch(f);
-        bool isItalic(String f, List<sf.PdfFontStyle> st) => st.contains(sf.PdfFontStyle.italic) || RegExp(r'italic|oblique', caseSensitive: false).hasMatch(f);
-        for (final l in ex) {
-          // Split each line into runs of words that share a font, size and style.
-          final words = l.wordCollection.where((w) => w.text.trim().isNotEmpty).toList();
-          if (words.isEmpty) continue;
-          var run = <sf.TextWord>[words.first];
-          void flush() {
-            final f = run.first;
-            final b = run.map((w) => w.bounds).reduce((a, c) => a.expandToInclude(c));
-            final text = run.map((w) => w.text.trim()).join(' ');
-            out.add(TLine(text: text, bounds: b, size: plausibleSize(f.fontSize, b.height), font: f.fontName, bold: isBold(f.fontName, f.fontStyle), italic: isItalic(f.fontName, f.fontStyle)));
-          }
-
-          for (final w in words.skip(1)) {
-            final f = run.last;
-            final same = w.fontName == f.fontName && (w.fontSize - f.fontSize).abs() < .3 && isBold(w.fontName, w.fontStyle) == isBold(f.fontName, f.fontStyle) &&
-                isItalic(w.fontName, w.fontStyle) == isItalic(f.fontName, f.fontStyle) && (w.bounds.left - f.bounds.right) < f.fontSize * 1.5;
-            if (same) {
-              run.add(w);
-            } else {
-              flush();
-              run = [w];
-            }
-          }
-          flush();
-        }
-        lines[k] = out;
+        lines[k] = buildLines(ex);
       } catch (e) {
         debugPrint('text extraction failed: $e');
         lines[k] = const [];
@@ -318,6 +343,15 @@ class EditorState extends ChangeNotifier {
       }
     }
     return best == null ? null : fonts[best];
+  }
+
+  /// An installed font matching the PDF's font name, registered with the source's
+  /// fonts so edited text can use it when the embedded font can't be reused.
+  Future<DocFont?> systemFontFor(int src, String fontName) async {
+    final f = await SystemFonts.find(fontName);
+    if (f == null) return null;
+    (docFonts[src] ??= {})['sys:${normFontName(f.name)}'] = f;
+    return f;
   }
 
   DocFont? docFontByKey(String? k) {

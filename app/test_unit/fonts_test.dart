@@ -9,7 +9,11 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final name in ['emb.pdf', 'lo.pdf', 'a.pdf', 'skia.pdf', 'scaled.pdf']) {
+  test('system font names', () {
+    final idx = SystemFonts.scan(['/usr/share/fonts']);
+    print('SYSFONTS ${idx.length} ${idx.keys.where((k) => k.contains('dejavusans')).take(6).toList()}');
+  });
+  for (final name in ['emb.pdf', 'lo.pdf', 'a.pdf', 'skia.pdf', 'scaled.pdf', 'chrome.pdf', 'nospace.pdf']) {
     test('fonts and text lines in $name', () async {
       final bytes = await File('test_unit/fixtures/$name').readAsBytes();
       final fonts = await PdfFontExtractor.extract(bytes);
@@ -44,6 +48,10 @@ void main() {
       final back = sf.PdfDocument(inputBytes: saved);
       print('$name ROUNDTRIP "${sf.PdfTextExtractor(back).extractText().replaceAll('\n', ' | ')}"');
       back.dispose();
+      for (final l in buildLines(lines)) {
+        print('$name BUILT "${l.text}" font=${l.font} size=${l.size.toStringAsFixed(1)}');
+        if (name == 'nospace.pdf' && l.text.contains('Prismark')) expect(l.text, '2026 IMPACT | Prismark: AI Reshapes the Global');
+      }
       for (final l in lines) {
         print('$name SIZE reported=${l.fontSize} height=${l.bounds.height.toStringAsFixed(2)} used=${plausibleSize(l.fontSize, l.bounds.height).toStringAsFixed(2)} "${l.text}"');
         expect(plausibleSize(l.fontSize, l.bounds.height), lessThan(l.bounds.height * 1.06));

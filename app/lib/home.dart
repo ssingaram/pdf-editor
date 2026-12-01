@@ -684,6 +684,15 @@ class _HomeState extends State<Home> {
       try {
         df = await s.docFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
       } catch (_) {}
+      // The embedded font can't always be reused (missing glyphs, unusual font
+      // program). The same font is often installed, so try that next.
+      bool ok(DocFont? f) => f != null && f.covers(l.text) && f.family != null && f.pdfFont(l.size) != null;
+      if (!ok(df)) {
+        try {
+          final sys = await s.systemFontFor(p.src, l.font);
+          if (ok(sys)) df = sys;
+        } catch (_) {}
+      }
     }
     var size = double.parse(l.size.toStringAsFixed(2));
     final text = l.text;

@@ -599,3 +599,99 @@ class _Objects {
   final Map<int, String> streamDicts = {};
   final Map<int, Uint8List> streams = {};
 }
+
+/// Fonts installed on this device, found by the name a PDF uses for them
+/// (PostScript or full name, e.g. "SegoeUI-Bold", "Arial-BoldMT").
+class SystemFonts {
+  static Future<Map<String, String>>? _index;
+  static final Map<String, DocFont?> _loaded = {};
+
+  static List<String> _dirs() {
+    final env = Platform.environment, home = env['HOME'] ?? env['USERPROFILE'];
+    if (Platform.isWindows) {
+      return ['${env['WINDIR'] ?? r'C:\Windows'}\\Fonts', if (env['LOCALAPPDATA'] != null) '${env['LOCALAPPDATA']}\\Microsoft\\Windows\\Fonts'];
+    }
+    if (Platform.isMacOS) return ['/System/Library/Fonts', '/Library/Fonts', if (home != null) '$home/Library/Fonts'];
+    if (Platform.isAndroid) return ['/system/fonts', '/product/fonts'];
+    return ['/usr/share/fonts', '/usr/local/share/fonts', if (home != null) '$home/.fonts', if (home != null) '$home/.local/share/fonts'];
+  }
+
+  static Map<String, String> scan(List<String> dirs) {
+    final out = <String, String>{};
+    for (final d in dirs) {
+      final dir = Directory(d);
+      if (!dir.existsSync()) continue;
+      try {
+        for (final f in dir.listSync(recursive: true, followLinks: false)) {
+          if (f is! File || !RegExp(r'\.(ttf|otf)$', caseSensitive: false).hasMatch(f.path)) continue;
+          for (final n in fontNames(f.path)) {
+            out.putIfAbsent(normFontName(n), () => f.path);
+          }
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  /// Full (ID 4) and PostScript (ID 6) names from a font file's name table.
+  static List<String> fontNames(String path) {
+    final names = <String>[];
+    RandomAccessFile? raf;
+    try {
+      raf = File(path).openSync();
+      final head = raf.readSync(12);
+      if (head.length < 12) return names;
+      final hb = ByteData.sublistView(head);
+      if (hb.getUint32(0) == 0x74746366) return names; // collection
+      final n = hb.getUint16(4);
+      final dir = raf.readSync(16 * n), db = ByteData.sublistView(dir);
+      for (var i = 0; i < n; i++) {
+        if (String.fromCharCodes(dir.sublist(16 * i, 16 * i + 4)) != 'name') continue;
+        raf.setPositionSync(db.getUint32(16 * i + 8));
+        final t = raf.readSync(db.getUint32(16 * i + 12)), tb = ByteData.sublistView(t);
+        final count = tb.getUint16(2), so = tb.getUint16(4);
+        for (var r = 0; r < count; r++) {
+          final p = 6 + 12 * r;
+          final pid = tb.getUint16(p), id = tb.getUint16(p + 6), len = tb.getUint16(p + 8), off = so + tb.getUint16(p + 10);
+          if ((id != 4 && id != 6) || off + len > t.length) continue;
+          final bytes = t.sublist(off, off + len);
+          if (pid == 0 || pid == 3) {
+            final cs = <int>[];
+            for (var k = 0; k + 1 < bytes.length; k += 2) {
+              cs.add(bytes[k] << 8 | bytes[k + 1]);
+            }
+            names.add(String.fromCharCodes(cs));
+          } else if (pid == 1) {
+            names.add(latin1.decode(bytes, allowInvalid: true));
+          }
+        }
+      }
+    } catch (_) {
+    } finally {
+      raf?.closeSync();
+    }
+    return names;
+  }
+
+  static Future<DocFont?> find(String pdfFontName) async {
+    if (kIsWeb) return null;
+    final n = normFontName(pdfFontName);
+    if (n.isEmpty) return null;
+    final idx = await (_index ??= compute(scan, _dirs()));
+    final path = idx[n] ?? idx[n.replaceFirst(RegExp(r'(mt|ps)$'), '')];
+    if (path == null) return null;
+    if (_loaded.containsKey(path)) return _loaded[path];
+    DocFont? df;
+    try {
+      final bytes = await File(path).readAsBytes();
+      df = DocFont(pdfFontName.replaceFirst(RegExp(r'^[A-Z]{6}\+'), ''), bytes, PdfFontExtractor.ttfCodepoints(bytes) ?? <int>{});
+      try {
+        df.family = 'sysfont${_familySeq++}';
+        await ui.loadFontFromList(bytes, fontFamily: df.family);
+      } catch (_) {
+        df.family = null;
+      }
+    } catch (_) {}
+    return _loaded[path] = df;
+  }
+}
