@@ -73,5 +73,27 @@ void main() {
     await tester.pump();
     print('edittext-tool drag -> tool=${s.tool} sel=${s.sel} a=${a.a} editing=${s.editingText}');
     expect(a.a.dx, closeTo(180, 2));
+    expect(s.sel?.annot, a.id);
+    // a plain click on it types into it again
+    await tester.tapAt(origin + const Offset(190, 162));
+    await tester.pump();
+    expect(s.editingText, a.id);
+  });
+
+  testWidgets('drawing tools still draw over items', (tester) async {
+    final (s, origin) = await setUpEditor(tester);
+    s.pages.first.annots.add(Annot(id: s.nextId(), type: AType.text, a: const Offset(100, 100), text: 'Under', size: 20));
+    s.tool = Tool.rect;
+    s.touch();
+    await tester.pump();
+    final g = await tester.startGesture(origin + const Offset(110, 112), kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await tester.pump();
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(const Offset(8, 5));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pump();
+    expect(s.pages.first.annots.length, 2);
   });
 }

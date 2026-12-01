@@ -363,6 +363,7 @@ class _PageWidgetState extends State<PageWidget> {
   double _angle0 = 0;
   Stroke? _stroke;
   bool _moved = false;
+  bool _grabbed = false; // item picked up with a tool other than Select
   DateTime _lastTap = DateTime(0);
   Future<ByteData?>? _pixels;
   ui.Image? _pixelsOf;
@@ -587,6 +588,30 @@ class _PageWidgetState extends State<PageWidget> {
     _down = pt;
     _moved = false;
     _mode = _Drag.none;
+    _grabbed = false;
+    // With the text tools, pressing on an item you added (edited text, a text box,
+    // an image, a shape) selects it and lets you drag it, as in the Select tool.
+    if (s.tool == Tool.edittext || s.tool == Tool.text) {
+      if (_startImageDrag(pt)) {
+        _grabbed = true;
+        _lock(true);
+        setState(() {});
+        return;
+      }
+      final hit = hitTest(s, p, pt, tol);
+      if (hit != null && hit.type != AType.whiteout && hit.type != AType.highlight) {
+        if (s.sel?.annot != hit.id) s.clearImageModes();
+        s.sel = (page: p.id, annot: hit.id);
+        _drag = hit;
+        _orig = hit.copy();
+        _mode = _Drag.move;
+        _grabbed = true;
+        _lock(true);
+        s.touch();
+        setState(() {});
+        return;
+      }
+    }
     switch (s.tool) {
       case Tool.select:
         if (_startImageDrag(pt)) {
@@ -678,6 +703,11 @@ class _PageWidgetState extends State<PageWidget> {
         s.touch();
       } else if (wasMoved || mode == _Drag.resize || mode == _Drag.rotate) {
         s.commit();
+      } else if (_grabbed && a.type == AType.text) {
+        // a click (no drag) on a text item with a text tool types into it
+        s.editingText = a.id;
+        s.selAll = false;
+        s.touch();
       } else {
         final now = DateTime.now();
         if (a.type == AType.text && now.difference(_lastTap).inMilliseconds < 450) {
