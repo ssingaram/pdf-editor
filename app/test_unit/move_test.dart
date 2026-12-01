@@ -96,4 +96,29 @@ void main() {
     await tester.pump();
     expect(s.pages.first.annots.length, 2);
   });
+
+  testWidgets('drag the frame of text being edited to move it, still editing', (tester) async {
+    final (s, origin) = await setUpEditor(tester);
+    final a = Annot(id: s.nextId(), type: AType.text, a: const Offset(100, 100), text: 'Edited line', size: 20);
+    s.pages.first.annots.add(a);
+    s.sel = (page: s.pages.first.id, annot: a.id);
+    s.editingText = a.id;
+    s.touch();
+    await tester.pump();
+    await tester.pump();
+    final box = tester.getTopLeft(find.byType(InlineText));
+    print('inline at ${box - origin}');
+    final g = await tester.startGesture(box + const Offset(6, 6), kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await tester.pump();
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(const Offset(4, 2));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pump();
+    print('frame drag -> a=${a.a} editing=${s.editingText}');
+    expect(s.editingText, a.id);
+    expect(a.a.dx, greaterThan(125));
+    expect(a.a.dy, greaterThan(110));
+  });
 }

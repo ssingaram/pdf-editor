@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -313,6 +314,38 @@ class EditorState extends ChangeNotifier {
   static String key(PageItem p) => '${p.src}:${p.index}';
 
   /// Text lines of a page: the PDF's own text, or the OCR result if it has none.
+  final Map<int, Map<int, List<Rect>>> _imageRects = {};
+  final Set<int> _loadingImageRects = {};
+
+  /// Pictures drawn on a page of the original PDF (empty until scanned).
+  List<Rect> imageRectsOf(PageItem p) {
+    if (p.src < 0) return const [];
+    final m = _imageRects[p.src];
+    if (m == null) {
+      if (_loadingImageRects.add(p.src)) {
+        final src = p.src;
+        compute(PdfImageFinder.findAll, sources[src].bytes).then((r) {
+          _imageRects[src] = {for (final e in r.entries) e.key: [for (final v in e.value) Rect.fromLTRB(v[0], v[1], v[2], v[3])]};
+          notifyListeners();
+        }, onError: (_) => _imageRects[src] = {});
+      }
+      return const [];
+    }
+    final base = baseSize(p), page = base.width * base.height;
+    return [
+      for (final r in m[p.index] ?? const <Rect>[])
+        if (r.width >= 6 && r.height >= 6 && r.width * r.height < page * .85) r
+    ];
+  }
+
+  /// True where something added on top (white-out of edited/moved content) hides the original.
+  bool coveredByWhiteout(PageItem p, Rect r) {
+    for (final a in p.annots) {
+      if (a.type == AType.whiteout && a.rect.inflate(1).contains(r.center)) return true;
+    }
+    return false;
+  }
+
   List<TLine> linesOf(PageItem p) {
     if (p.src < 0) return const [];
     final own = lines[key(p)];

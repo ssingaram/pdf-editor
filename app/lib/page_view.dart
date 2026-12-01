@@ -149,7 +149,8 @@ class ImgGeo {
 }
 
 class OverlayPainter extends CustomPainter {
-  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft, {this.textLines = const [], this.hover, this.stroke});
+  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft, {this.textLines = const [], this.hover, this.hoverBox, this.stroke});
+  final Rect? hoverBox;
   final EditorState s;
   final PageItem p;
   final double zoom;
@@ -172,6 +173,14 @@ class OverlayPainter extends CustomPainter {
         if (identical(l, hover)) canvas.drawRect(l.bounds.inflate(1), Paint()..color = const Color(0x22D6342C));
         canvas.drawRect(l.bounds.inflate(1), edge);
       }
+    }
+    final hb = hoverBox;
+    if (hb != null) {
+      canvas.drawRect(hb.inflate(2 / zoom), Paint()..color = const Color(0x1A1E6FD9));
+      canvas.drawRect(hb.inflate(2 / zoom), Paint()
+        ..color = const Color(0xCC1E6FD9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1 / zoom);
     }
     for (final a in [...p.annots, if (draft != null) draft!]) {
       final paint = Paint()
@@ -310,6 +319,7 @@ class OverlayPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 / zoom;
     final rr = r.inflate(3 / zoom);
+    c.drawRect(rr, Paint()..color = const Color(0x221E6FD9)); // selection highlight
     const dash = 5.0;
     for (final (a, b) in [(rr.topLeft, rr.topRight), (rr.topRight, rr.bottomRight), (rr.bottomRight, rr.bottomLeft), (rr.bottomLeft, rr.topLeft)]) {
       final len = (b - a).distance, dir = (b - a) / len;
@@ -337,9 +347,9 @@ class PageWidget extends StatefulWidget {
       required this.onImagePlaced});
   final EditorState s;
   final PageItem page;
-  final Future<void> Function(PageItem page, TLine line, Color bg, Color fg) onEditExisting;
+  final Future<Annot?> Function(PageItem page, TLine line, Color bg, Color fg, {bool type}) onEditExisting;
   final Future<void> Function(PageItem page, Rect area) onOcrArea;
-  final Future<void> Function(PageItem page, Rect area) onImageArea;
+  final Future<Annot?> Function(PageItem page, Rect area) onImageArea;
   final Future<void> Function() onEndEdit;
   final Future<void> Function(Annot a, Stroke st) onBakeStroke;
   final void Function(Annot a) onImagePlaced;
@@ -417,10 +427,68 @@ class _PageWidgetState extends State<PageWidget> {
 
   TLine? _lineAt(Offset pt) {
     for (final l in s.linesOf(p)) {
-      if (l.bounds.inflate(2).contains(pt)) return l;
+      if (l.bounds.inflate(2).contains(pt) && !s.coveredByWhiteout(p, l.bounds)) return l;
     }
     return null;
   }
+
+  /// The smallest picture of the original PDF under [pt] that hasn't been picked up yet.
+  Rect? _pdfImageAt(Offset pt) {
+    Rect? best;
+    for (final r in s.imageRectsOf(p)) {
+      if (!r.contains(pt) || s.coveredByWhiteout(p, r)) continue;
+      if (best == null || r.width * r.height < best.width * best.height) best = r;
+    }
+    return best;
+  }
+
+  bool _lifting = false;
+
+  /// Turn the PDF's own line or picture into a selected item; if the button is
+  /// still held when it's ready, keep dragging it.
+  Future<void> _lift(TLine? l, Rect? ir) async {
+    if (_lifting) return;
+    _lifting = true;
+    final downAt = _down;
+    Annot? a;
+    try {
+      if (l != null) {
+        final (bg, fg) = await _sampleColors(l.bounds);
+        a = await widget.onEditExisting(p, l, bg, fg, type: false);
+      } else if (ir != null) {
+        a = await widget.onImageArea(p, ir);
+      }
+    } finally {
+      _lifting = false;
+    }
+    if (!mounted) return;
+    if (a != null && _down != null && identical(_down, downAt)) {
+      _drag = a;
+      _orig = a.copy();
+      _mode = _Drag.move;
+    } else if (_down == null) {
+      _lock(false);
+    }
+    setState(() {});
+  }
+
+  /// What the pointer is over in the Select tool, for a hover highlight.
+  Rect? _hoverBoxAt(Offset pt) {
+    final hit = hitTest(s, p, pt, 6 / s.zoom);
+    if (hit != null) {
+      if (hit.type == AType.text) return hit.a & textSize(hit, s);
+      if (hit.type == AType.image) return null; // has its own frame
+      return hit.type == AType.pen || hit.type == AType.line ? null : hit.rect;
+    }
+    if (s.intrinsicRot(p) == 0) {
+      final l = _lineAt(pt);
+      if (l != null) return l.bounds.inflate(1);
+    }
+    if (s.totalRot(p) == 0) return _pdfImageAt(pt);
+    return null;
+  }
+
+  Rect? _hoverBox;
 
   EditorState get s => widget.s;
   PageItem get p => widget.page;
@@ -582,8 +650,10 @@ class _PageWidgetState extends State<PageWidget> {
     final pt = _pt(e.localPosition), tol = 8 / s.zoom;
     if (s.editingText != null) {
       widget.onEndEdit();
-      _down = null;
-      return;
+      if (s.tool == Tool.text) {
+        _down = null;
+        return;
+      }
     }
     _down = pt;
     _moved = false;
@@ -627,10 +697,18 @@ class _PageWidgetState extends State<PageWidget> {
           _mode = _Drag.move;
           _lock(true);
           s.touch();
-        } else if (s.sel != null) {
-          s.sel = null;
-          s.clearImageModes();
-          s.touch();
+        } else {
+          // Nothing added here: pick up the PDF's own text line or picture.
+          final l = s.intrinsicRot(p) == 0 ? _lineAt(pt) : null;
+          final ir = l == null && s.totalRot(p) == 0 ? _pdfImageAt(pt) : null;
+          if (l != null || ir != null) {
+            _lock(true);
+            _lift(l, ir);
+          } else if (s.sel != null) {
+            s.sel = null;
+            s.clearImageModes();
+            s.touch();
+          }
         }
       case Tool.highlight:
       case Tool.rect:
@@ -801,6 +879,7 @@ class _PageWidgetState extends State<PageWidget> {
       if (x.id == id) a = x;
     }
     if (a == null) return null;
+    final ed = a;
     final turns = s.totalRot(p);
     return Positioned(
       left: a.a.dx * zoom,
@@ -808,7 +887,18 @@ class _PageWidgetState extends State<PageWidget> {
       child: Transform.rotate(
         angle: -turns * math.pi / 2,
         alignment: Alignment.topLeft,
-        child: InlineText(key: ValueKey('inline$id'), annot: a, style: annotTextStyle(a, zoom, s), selectAll: s.selAll, onDone: widget.onEndEdit),
+        child: Transform.translate(
+          offset: const Offset(-InlineText.margin, -InlineText.topMargin),
+          child: InlineText(
+            key: ValueKey('inline$id'),
+            annot: a,
+            style: annotTextStyle(a, zoom, s),
+            selectAll: s.selAll,
+            onDone: widget.onEndEdit,
+            onMove: (d) => setState(() => ed.a += _rot(d, -turns * math.pi / 2) / zoom),
+            onMoveEnd: s.touch,
+          ),
+        ),
       ),
     );
   }
@@ -881,7 +971,9 @@ class _PageWidgetState extends State<PageWidget> {
     _ensureImage(zoom);
     final sel = s.sel?.page == p.id ? s.sel!.annot : null;
     final editing = s.tool == Tool.edittext;
-    if (editing) s.ensureLines(p);
+    final selecting = s.tool == Tool.select;
+    if (editing || selecting) s.ensureLines(p);
+    if (selecting && s.totalRot(p) == 0) s.imageRectsOf(p);
     final inline = _inlineEditor(zoom);
     final imgSel = _selImage != null;
     return SizedBox(
@@ -903,9 +995,24 @@ class _PageWidgetState extends State<PageWidget> {
                           final l = _lineAt(_pt(e.localPosition));
                           if (!identical(l, _hover)) setState(() => _hover = l);
                         }
-                      : null,
+                      : selecting
+                          ? (e) {
+                              final b = _down == null ? _hoverBoxAt(_pt(e.localPosition)) : null;
+                              if (b != _hoverBox) setState(() => _hoverBox = b);
+                            }
+                          : null,
+                  onExit: (_) {
+                    if (_hover != null || _hoverBox != null) {
+                      setState(() {
+                        _hover = null;
+                        _hoverBox = null;
+                      });
+                    }
+                  },
                   cursor: editing && _hover != null
                       ? SystemMouseCursors.text
+                      : selecting && _hoverBox != null
+                          ? SystemMouseCursors.move
                       : s.tool == Tool.text
                           ? SystemMouseCursors.text
                           : imgSel && (s.imgMode == 'paint' || s.imgMode == 'erase')
@@ -923,7 +1030,12 @@ class _PageWidgetState extends State<PageWidget> {
                       _stroke = null;
                       _lock(false);
                     },
-                    child: CustomPaint(painter: OverlayPainter(s, p, zoom, sel, _draft, textLines: editing ? s.linesOf(p) : const [], hover: _hover, stroke: _stroke)),
+                    child: CustomPaint(
+                        painter: OverlayPainter(s, p, zoom, sel, _draft,
+                            textLines: editing ? s.linesOf(p).where((l) => !s.coveredByWhiteout(p, l.bounds)).toList() : const [],
+                            hover: _hover,
+                            hoverBox: selecting && _down == null ? _hoverBox : null,
+                            stroke: _stroke)),
                   ),
                 ),
               ),
@@ -939,7 +1051,11 @@ class _PageWidgetState extends State<PageWidget> {
 
 /// A borderless, auto-sizing text field drawn exactly where the text sits on the page.
 class InlineText extends StatefulWidget {
-  const InlineText({super.key, required this.annot, required this.style, required this.selectAll, required this.onDone});
+  const InlineText({super.key, required this.annot, required this.style, required this.selectAll, required this.onDone, this.onMove, this.onMoveEnd});
+  /// Space around the text field that can be grabbed to move the text.
+  static const margin = 10.0, topMargin = 24.0;
+  final void Function(Offset delta)? onMove;
+  final VoidCallback? onMoveEnd;
   final Annot annot;
   final TextStyle style;
   final bool selectAll;
@@ -979,21 +1095,61 @@ class _InlineTextState extends State<InlineText> {
         }
         return KeyEventResult.ignored;
       },
-      child: Container(
-        decoration: BoxDecoration(border: Border.all(color: const Color(0xFFD6342C), width: 1.2)),
-        child: SizedBox(
-          width: tp.width + 6,
-          child: TextField(
-            controller: c,
-            focusNode: f,
-            style: widget.style,
-            maxLines: null,
-            cursorColor: const Color(0xFFD6342C),
-            cursorWidth: 1.5,
-            decoration: const InputDecoration.collapsed(hintText: ''),
-            onChanged: (v) => setState(() => widget.annot.text = v),
+      child: TextFieldTapRegion(
+        child: Stack(clipBehavior: Clip.none, children: [
+          // the frame around the field: drag it to move the text while editing
+          Positioned.fill(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.move,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanUpdate: widget.onMove == null ? null : (d) => widget.onMove!(d.delta),
+                onPanEnd: (_) {
+                  widget.onMoveEnd?.call();
+                  f.requestFocus();
+                },
+                onTap: () => f.requestFocus(),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0x1AD6342C),
+                    border: Border.all(color: const Color(0x66D6342C), width: 1),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(InlineText.margin, InlineText.topMargin, InlineText.margin, InlineText.margin),
+            child: Container(
+              decoration: BoxDecoration(color: const Color(0xF0FFFFFF), border: Border.all(color: const Color(0xFFD6342C), width: 1.2)),
+              child: SizedBox(
+                width: tp.width + 6,
+                child: TextField(
+                  controller: c,
+                  focusNode: f,
+                  style: widget.style,
+                  maxLines: null,
+                  cursorColor: const Color(0xFFD6342C),
+                  cursorWidth: 1.5,
+                  decoration: const InputDecoration.collapsed(hintText: ''),
+                  onChanged: (v) => setState(() => widget.annot.text = v),
+                ),
+              ),
+            ),
+          ),
+          const Positioned(
+            left: 2,
+            top: 2,
+            child: IgnorePointer(
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                CircleAvatar(radius: 9, backgroundColor: Color(0xFFD6342C), child: Icon(Icons.open_with, size: 12, color: Colors.white)),
+                SizedBox(width: 4),
+                Text('drag to move', style: TextStyle(fontSize: 10, color: Color(0xFFD6342C))),
+              ]),
+            ),
+          ),
+        ]),
       ),
     );
   }

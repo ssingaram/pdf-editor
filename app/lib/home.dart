@@ -672,7 +672,9 @@ class _HomeState extends State<Home> {
   }
 
   // ---------- edit existing text ----------
-  Future<void> _editExisting(PageItem p, TLine l, Color bg, Color fg) async {
+  /// Turn a line of the PDF into an editable text item (covering the original).
+  /// With [type] it opens for typing; otherwise it is just selected (to move it).
+  Future<Annot?> _editExisting(PageItem p, TLine l, Color bg, Color fg, {bool type = true}) async {
     final fam = RegExp(r'courier|mono|consol', caseSensitive: false).hasMatch(l.font)
         ? 'mono'
         : (RegExp(r'times|roman|serif|georgia|garamond|cambria|minion|book|palatino', caseSensitive: false).hasMatch(l.font) &&
@@ -731,12 +733,20 @@ class _HomeState extends State<Home> {
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
     t.link = wo.id;
     p.annots.addAll([wo, t]);
-    _editOrig[t.id] = text;
     s.sel = (page: p.id, annot: t.id);
-    s.editingText = t.id;
-    s.selAll = true;
-    s.touch();
+    if (type) {
+      _editOrig[t.id] = text;
+      _editPos[t.id] = t.a;
+      s.editingText = t.id;
+      s.selAll = true;
+      s.touch();
+    } else {
+      s.commit();
+    }
+    return t;
   }
+
+  final Map<int, Offset> _editPos = {}; // where a line being edited started (moving it counts as a change)
 
   final Map<int, String> _editOrig = {}; // original text of lines being edited in place
 
@@ -758,8 +768,10 @@ class _HomeState extends State<Home> {
     }
     if (pg == null || a == null) return s.touch();
     final orig = _editOrig.remove(id);
+    final pos = _editPos.remove(id);
+    final moved = pos != null && (pos - a.a).distance > .5;
     final link = a.link;
-    if (a.text.trim().isEmpty || (orig != null && orig == a.text && !_styleChanged.remove(id))) {
+    if (a.text.trim().isEmpty || (orig != null && orig == a.text && !moved && !_styleChanged.remove(id))) {
       // nothing typed / unchanged existing text: remove the cover again
       pg.annots.removeWhere((x) => x.id == id || (link != null && x.id == link && (orig != null || a!.text.trim().isEmpty)));
       if (s.sel?.annot == id) s.sel = null;
@@ -1083,9 +1095,12 @@ class _HomeState extends State<Home> {
     return key;
   }
 
-  Future<void> _imageArea(PageItem p, Rect area) async {
-    if (p.src < 0) return;
-    if (s.totalRot(p) != 0) return _toast('Rotate the page back to upright to edit its pictures');
+  Future<Annot?> _imageArea(PageItem p, Rect area) async {
+    if (p.src < 0) return null;
+    if (s.totalRot(p) != 0) {
+      _toast('Rotate the page back to upright to edit its pictures');
+      return null;
+    }
     Annot? a;
     await _run('Capturing picture…', () async {
       final (png, k) = await renderPagePng(s, p, longSide: 3300);
@@ -1100,6 +1115,7 @@ class _HomeState extends State<Home> {
       a = na;
     });
     if (a != null) s.clearImageModes();
+    return a;
   }
 
   Future<void> _replaceImage(Annot a) async {

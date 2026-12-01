@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -693,5 +694,297 @@ class SystemFonts {
       }
     } catch (_) {}
     return _loaded[path] = df;
+  }
+}
+
+// ---------- pictures placed on PDF pages ----------
+
+class _Nm {
+  const _Nm(this.n);
+  final String n;
+}
+
+class _Rf {
+  const _Rf(this.n);
+  final int n;
+}
+
+class _Op {
+  const _Op(this.op);
+  final String op;
+}
+
+/// Minimal PDF object / content-stream tokenizer.
+class _Px {
+  _Px(this.s);
+  final String s;
+  int i = 0;
+
+  static bool _delim(int c) => c <= 32 || '()<>[]{}/%'.codeUnits.contains(c);
+
+  void ws() {
+    while (i < s.length) {
+      final c = s.codeUnitAt(i);
+      if (c == 37) {
+        while (i < s.length && s.codeUnitAt(i) != 10 && s.codeUnitAt(i) != 13) {
+          i++;
+        }
+      } else if (c <= 32) {
+        i++;
+      } else {
+        break;
+      }
+    }
+  }
+
+  bool get done {
+    ws();
+    return i >= s.length;
+  }
+
+  dynamic value() {
+    ws();
+    if (i >= s.length) return null;
+    final c = s.codeUnitAt(i);
+    if (s.startsWith('<<', i)) {
+      i += 2;
+      final m = <String, dynamic>{};
+      while (true) {
+        ws();
+        if (i >= s.length) break;
+        if (s.startsWith('>>', i)) {
+          i += 2;
+          break;
+        }
+        final k = value();
+        if (k is! _Nm) break;
+        m[k.n] = value();
+      }
+      return m;
+    }
+    if (c == 91) {
+      i++;
+      final l = <dynamic>[];
+      while (true) {
+        ws();
+        if (i >= s.length) break;
+        if (s.codeUnitAt(i) == 93) {
+          i++;
+          break;
+        }
+        final st = i;
+        l.add(value());
+        if (i == st) i++;
+      }
+      return l;
+    }
+    if (c == 47) {
+      final st = ++i;
+      while (i < s.length && !_delim(s.codeUnitAt(i))) {
+        i++;
+      }
+      return _Nm(s.substring(st, i));
+    }
+    if (c == 40) {
+      var depth = 0;
+      while (i < s.length) {
+        final ch = s.codeUnitAt(i);
+        if (ch == 92) {
+          i += 2;
+          continue;
+        }
+        if (ch == 40) depth++;
+        if (ch == 41 && --depth == 0) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      return '';
+    }
+    if (c == 60) {
+      final e = s.indexOf('>', i);
+      i = e < 0 ? s.length : e + 1;
+      return '';
+    }
+    if (c == 93 || c == 62 || c == 41 || c == 123 || c == 125) {
+      i++;
+      return null;
+    }
+    final st = i;
+    while (i < s.length && !_delim(s.codeUnitAt(i))) {
+      i++;
+    }
+    final tok = s.substring(st, i);
+    final n = num.tryParse(tok);
+    if (n != null) {
+      if (n is int) {
+        final save = i;
+        ws();
+        final s2 = i;
+        while (i < s.length && !_delim(s.codeUnitAt(i))) {
+          i++;
+        }
+        if (int.tryParse(s.substring(s2, i)) != null) {
+          ws();
+          if (i < s.length && s.codeUnitAt(i) == 82 && (i + 1 >= s.length || _delim(s.codeUnitAt(i + 1)))) {
+            i++;
+            return _Rf(n);
+          }
+        }
+        i = save;
+      }
+      return n.toDouble();
+    }
+    if (tok == 'true') return true;
+    if (tok == 'false') return false;
+    if (tok == 'null') return null;
+    return _Op(tok);
+  }
+}
+
+typedef _M = List<double>;
+_M _mul(_M m, _M n) => [
+      m[0] * n[0] + m[1] * n[2],
+      m[0] * n[1] + m[1] * n[3],
+      m[2] * n[0] + m[3] * n[2],
+      m[2] * n[1] + m[3] * n[3],
+      m[4] * n[0] + m[5] * n[2] + n[4],
+      m[4] * n[1] + m[5] * n[3] + n[5],
+    ];
+
+/// Where pictures are drawn on each page of a PDF.
+class PdfImageFinder {
+  /// page index -> [left, top, right, bottom] in unrotated page points (top-left origin).
+  static Map<int, List<List<double>>> findAll(Uint8List pdf) {
+    final out = <int, List<List<double>>>{};
+    try {
+      final o = PdfFontExtractor._parseObjects(pdf);
+      final cache = <int, dynamic>{};
+      dynamic obj(int n) => cache.putIfAbsent(n, () {
+            final body = o.dicts[n] ?? o.streamDicts[n];
+            return body == null ? null : _Px(body).value();
+          });
+      dynamic res(dynamic v) {
+        for (var k = 0; k < 8 && v is _Rf; k++) {
+          v = obj(v.n);
+        }
+        return v;
+      }
+
+      final text = latin1.decode(pdf, allowInvalid: true);
+      final roots = RegExp(r'/Root\s+(\d+)\s+\d+\s+R').allMatches(text).toList();
+      if (roots.isEmpty) return out;
+      final root = res(_Rf(int.parse(roots.last.group(1)!)));
+      if (root is! Map) return out;
+      final pages = <(int, Map, dynamic, dynamic)>[]; // (obj, dict, resources, box)
+      void walk(dynamic node, dynamic inhRes, dynamic inhBox, int num, int depth) {
+        final d = res(node);
+        if (d is! Map || depth > 40) return;
+        final r = d['Resources'] ?? inhRes, box = d['CropBox'] ?? d['MediaBox'] ?? inhBox;
+        final kids = res(d['Kids']);
+        if (kids is List) {
+          for (final k in kids) {
+            walk(k, r, box, k is _Rf ? k.n : -1, depth + 1);
+          }
+        } else {
+          pages.add((num, d, r, box));
+        }
+      }
+
+      final pr = root['Pages'];
+      walk(pr, null, null, pr is _Rf ? pr.n : -1, 0);
+      for (var pi = 0; pi < pages.length; pi++) {
+        final (_, d, r, boxV) = pages[pi];
+        final box = res(boxV);
+        if (box is! List || box.length < 4) continue;
+        final bx = [for (final v in box) (res(v) as num).toDouble()];
+        final left = math.min(bx[0], bx[2]), top = math.max(bx[1], bx[3]);
+        final rects = <List<double>>[];
+        final contents = res(d['Contents']);
+        final streams = <int>[
+          if (d['Contents'] is _Rf && contents is! List) (d['Contents'] as _Rf).n,
+          if (contents is List)
+            for (final c in contents)
+              if (c is _Rf) c.n,
+        ];
+        void run(String content, dynamic resources, _M ctm0, int depth) {
+          final rs = res(resources);
+          final xo = rs is Map ? res(rs['XObject']) : null;
+          var ctm = ctm0;
+          final stack = <_M>[];
+          final ops = <dynamic>[];
+          final p = _Px(content);
+          void addUnit(_M m) {
+            final xs = <double>[], ys = <double>[];
+            for (final (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]) {
+              xs.add(m[0] * u + m[2] * v + m[4]);
+              ys.add(m[1] * u + m[3] * v + m[5]);
+            }
+            rects.add([xs.reduce(math.min) - left, top - ys.reduce(math.max), xs.reduce(math.max) - left, top - ys.reduce(math.min)]);
+          }
+
+          while (!p.done) {
+            final st = p.i;
+            final v = p.value();
+            if (p.i == st) {
+              p.i++;
+              continue;
+            }
+            if (v is! _Op) {
+              ops.add(v);
+              continue;
+            }
+            switch (v.op) {
+              case 'q':
+                stack.add(ctm);
+              case 'Q':
+                if (stack.isNotEmpty) ctm = stack.removeLast();
+              case 'cm':
+                if (ops.length >= 6) {
+                  final m = [for (final x in ops.sublist(ops.length - 6)) x is num ? x.toDouble() : 0.0];
+                  ctm = _mul(m, ctm);
+                }
+              case 'BI':
+                final id = content.indexOf(RegExp(r'\sID\s'), p.i);
+                final ei = id < 0 ? -1 : content.indexOf(RegExp(r'\sEI(\s|$)'), id + 4);
+                p.i = ei < 0 ? content.length : ei + 3;
+                addUnit(ctm);
+              case 'Do':
+                final nm = ops.isNotEmpty ? ops.last : null;
+                if (nm is _Nm && xo is Map) {
+                  final ref = xo[nm.n];
+                  if (ref is _Rf) {
+                    final sd = res(ref);
+                    if (sd is Map) {
+                      final sub = sd['Subtype'];
+                      if (sub is _Nm && sub.n == 'Image') {
+                        addUnit(ctm);
+                      } else if (sub is _Nm && sub.n == 'Form' && depth < 4) {
+                        final fm = res(sd['Matrix']);
+                        final m = fm is List && fm.length == 6 ? [for (final x in fm) (res(x) as num).toDouble()] : <double>[1, 0, 0, 1, 0, 0];
+                        final body = PdfFontExtractor._stream(o, ref.n);
+                        if (body != null) run(latin1.decode(body, allowInvalid: true), sd['Resources'] ?? resources, _mul(m, ctm), depth + 1);
+                      }
+                    }
+                  }
+                }
+            }
+            ops.clear();
+          }
+        }
+
+        final buf = StringBuffer();
+        for (final sn in streams) {
+          final b = PdfFontExtractor._stream(o, sn);
+          if (b != null) buf..write(latin1.decode(b, allowInvalid: true))..write('\n');
+        }
+        run(buf.toString(), r, [1, 0, 0, 1, 0, 0], 0);
+        if (rects.isNotEmpty) out[pi] = rects;
+      }
+    } catch (e) {
+      debugPrint('image scan failed: $e');
+    }
+    return out;
   }
 }

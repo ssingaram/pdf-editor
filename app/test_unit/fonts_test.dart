@@ -9,6 +9,17 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('pictures placed on pages', () async {
+    final r = PdfImageFinder.findAll(await File('test_unit/fixtures/img.pdf').readAsBytes());
+    print('IMAGES $r');
+    expect(r[0], hasLength(1));
+    final b = r[0]!.first;
+    expect(b[0], closeTo(67.5, 1.5));
+    expect(b[1], closeTo(52.5, 1.5));
+    expect(b[2], closeTo(217.5, 1.5));
+    expect(b[3], closeTo(142.5, 1.5));
+    expect(PdfImageFinder.findAll(await File('test_unit/fixtures/chrome.pdf').readAsBytes()), isEmpty);
+  });
   test('system font names', () {
     final idx = SystemFonts.scan(['/usr/share/fonts']);
     print('SYSFONTS ${idx.length} ${idx.keys.where((k) => k.contains('dejavusans')).take(6).toList()}');
