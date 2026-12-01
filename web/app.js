@@ -177,6 +177,7 @@ function layout() {
     drawOv(pg); drawForms(pg, c); if (S.tool === 'edittext' && c.rendered) buildTL(pg, c);
   }
   $('#empty').hidden = S.pages.length > 0; $('#pager').hidden = !S.pages.length;
+  $('#zoomfab').hidden = !S.pages.length; $('#zf').textContent = Math.round(S.zoom * 100) + '%';
   $('#zl').textContent = Math.round(S.zoom * 100) + '%';
   thumbs(); updPager(); updUndo();
 }
@@ -238,10 +239,17 @@ function drawOv(pg) {
   if (S.editing) {
     const el = c.ann.querySelector(`[data-id="${S.editing}"]`);
     if (el) {
-      el.addEventListener('blur', () => endEdit(pg.id, S.editing), {once: true});
+      el.addEventListener('blur', () => { if (el.isConnected && !S.keepEdit) endEdit(pg.id, S.editing); }, {once: true});
       el.addEventListener('input', () => { const a = pg.annots.find(x => x.id === +el.dataset.id); if (a) a.text = el.innerText.replace(/\n$/, ''); });
-      el.addEventListener('keydown', e => { if (e.key === 'Escape') el.blur(); e.stopPropagation(); });
-      requestAnimationFrame(() => { el.focus(); const r = document.createRange(); r.selectNodeContents(el); if (!S.selAll) r.collapse(false); S.selAll = false; const s = getSelection(); s.removeAllRanges(); s.addRange(r); });
+      el.addEventListener('keydown', e => { if (e.key === 'Escape') el.blur(); if ((e.ctrlKey || e.metaKey) && ['=', '+', '-', '0'].includes(e.key)) return; e.stopPropagation(); });
+      requestAnimationFrame(() => {
+        el.focus(); const r = document.createRange(); r.selectNodeContents(el);
+        const t = el.firstChild;
+        if (S.caret != null && t && t.nodeType === 3 && S.caret <= t.length) { r.setStart(t, S.caret); r.collapse(true); }
+        else if (!S.selAll) r.collapse(false);
+        S.selAll = false; S.caret = null; S.keepEdit = false;
+        const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      });
     }
   }
 }
@@ -403,14 +411,16 @@ async function editExisting(pg, c, i) {
 function local(e, c) { const r = c.ov.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 function onDown(e, id) {
   const pg = find(id), c = cache.get(id); if (!pg || !c || e.button > 0) return;
+  if (S.pinch || (e.pointerType === 'touch' && !e.isPrimary)) return;
   if (e.target.closest('[contenteditable]')) return;
   if (e.target.closest('.frm') && S.tool === 'select') return;
   const vp = vpOf(pg, S.zoom), v = local(e, c), u = vp.convertToPdfPoint(...v), t = S.tool, P = S.props;
   if (S.editing) { document.activeElement && document.activeElement.blur(); if (t === 'text') { e.preventDefault(); return; } }
   const drag = (move, up) => {
     c.ov.setPointerCapture(e.pointerId);
-    const mv = ev => move(vp.convertToPdfPoint(...local(ev, c)), local(ev, c));
-    const fin = ev => { c.ov.removeEventListener('pointermove', mv); c.ov.removeEventListener('pointerup', fin); c.ov.removeEventListener('pointercancel', fin); up && up(local(ev, c)); };
+    const mv = ev => { if (S.pinch) return; move(vp.convertToPdfPoint(...local(ev, c)), local(ev, c)); };
+    const fin = ev => { c.ov.removeEventListener('pointermove', mv); c.ov.removeEventListener('pointerup', fin); c.ov.removeEventListener('pointercancel', fin); const wasDraft = S.draft; S.draft = null; if (S.pinch || (wasDraft === null && draftTool())) { drawOv(pg); return; } up && up(local(ev, c)); };
+    const draftTool = () => ['hl', 'rect', 'wo', 'line', 'pen', 'ocr'].includes(t);
     c.ov.addEventListener('pointermove', mv); c.ov.addEventListener('pointerup', fin); c.ov.addEventListener('pointercancel', fin);
   };
   if (t === 'select') {
@@ -442,12 +452,12 @@ function onDown(e, id) {
   if (t === 'edittext') { const tb = e.target.closest('.tb'); if (tb) editExisting(pg, c, +tb.dataset.i); return; }
   if (t === 'hl' || t === 'rect' || t === 'wo' || t === 'line') {
     const a = {id: uid(), type: t, a: u, b: u, color: t === 'hl' ? P.hl : t === 'wo' ? '#ffffff' : P.color, w: P.width};
-    pg.annots.push(a);
+    pg.annots.push(a); S.draft = {pg, a};
     drag(uu => { a.b = uu; drawOv(pg); }, vv => { if (Math.hypot(vv[0] - v[0], vv[1] - v[1]) < 4) pg.annots.pop(); drawOv(pg); commit(); });
     return;
   }
   if (t === 'ocr') {
-    const a = {id: uid(), type: 'osel', a: u, b: u}; pg.annots.push(a);
+    const a = {id: uid(), type: 'osel', a: u, b: u}; pg.annots.push(a); S.draft = {pg, a};
     drag(uu => { a.b = uu; drawOv(pg); }, vv => {
       pg.annots = pg.annots.filter(x => x !== a); drawOv(pg);
       if (Math.abs(vv[0] - v[0]) < 6 || Math.abs(vv[1] - v[1]) < 6) return toast('Drag a box around the text');
@@ -457,7 +467,7 @@ function onDown(e, id) {
     return;
   }
   if (t === 'pen') {
-    const a = {id: uid(), type: 'ink', pts: [u], color: P.color, w: P.width}; pg.annots.push(a);
+    const a = {id: uid(), type: 'ink', pts: [u], color: P.color, w: P.width}; pg.annots.push(a); S.draft = {pg, a};
     let lastV = v;
     drag((uu, vv) => { if (Math.hypot(vv[0] - lastV[0], vv[1] - lastV[1]) < 1.5) return; lastV = vv; a.pts.push(uu.map(n => +n.toFixed(2))); drawOv(pg); },
       () => { if (a.pts.length < 2) a.pts.push([u[0] + .5, u[1] + .5]); drawOv(pg); commit(); });
@@ -720,15 +730,52 @@ function fitWidth() {
   const w = Math.max(...S.pages.slice(0, 20).map(p => vpOf(p, 1).width)), avail = main.clientWidth - (innerWidth <= 700 ? 16 : 40);
   S.zoom = Math.max(.25, Math.min(1.6, avail / w));
 }
-function setZoom(z) {
+function setZoom(z, fx, fy) {
   if (!S.pages.length) return;
-  const cur = S.cur, c0 = cache.get(cur), off = c0 ? (main.scrollTop - c0.el.offsetTop) / c0.el.offsetHeight : 0;
-  S.zoom = Math.max(.25, Math.min(5, z)); layout();
-  const c = cache.get(cur); if (c) main.scrollTop = c.el.offsetTop + off * c.el.offsetHeight;
+  const nz = Math.max(.25, Math.min(5, z)), k = nz / S.zoom;
+  if (Math.abs(k - 1) < 1e-4) return;
+  if (fx == null) { fx = main.clientWidth / 2; fy = main.clientHeight / 2; }
+  const top = (main.scrollTop + fy) * k - fy, left = (main.scrollLeft + fx) * k - fx;
+  if (S.editing) {
+    const el = view.querySelector(`[data-id="${S.editing}"][contenteditable]`), sel = getSelection();
+    if (el && sel.rangeCount && el.contains(sel.anchorNode)) { const r = sel.getRangeAt(0).cloneRange(); r.selectNodeContents(el); r.setEnd(sel.anchorNode, sel.anchorOffset); S.caret = r.toString().length; }
+    S.keepEdit = true;
+  }
+  S.zoom = nz; layout();
+  main.scrollTop = Math.max(0, top); main.scrollLeft = Math.max(0, left);
+  $('#zf').textContent = Math.round(S.zoom * 100) + '%';
 }
 $('#bZi').onclick = () => setZoom(S.zoom * 1.2); $('#bZo').onclick = () => setZoom(S.zoom / 1.2);
 $('#bFit').onclick = () => { const z = S.zoom; fitWidth(); const n = S.zoom; S.zoom = z; setZoom(n); };
-main.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); setZoom(S.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, {passive: false});
+main.addEventListener('wheel', e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  e.preventDefault(); const r = main.getBoundingClientRect();
+  setZoom(S.zoom * Math.pow(1.0018, -e.deltaY * (e.deltaMode === 1 ? 30 : 1)), e.clientX - r.left, e.clientY - r.top);
+}, {passive: false});
+/* two-finger pinch on touch screens (also while typing or drawing) */
+let pinch = null;
+const tdist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+main.addEventListener('touchstart', e => {
+  if (e.touches.length !== 2) return;
+  const r = main.getBoundingClientRect();
+  pinch = {d: tdist(e.touches), z: S.zoom, x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left, y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top};
+  S.pinch = true; cancelDraft();
+}, {passive: true});
+main.addEventListener('touchmove', e => {
+  if (!pinch || e.touches.length !== 2) return;
+  e.preventDefault();
+  const z = pinch.z * tdist(e.touches) / pinch.d;
+  if (!pinch.raf) pinch.raf = requestAnimationFrame(() => { if (pinch) { pinch.raf = 0; setZoom(z, pinch.x, pinch.y); } });
+}, {passive: false});
+main.addEventListener('touchend', e => { if (e.touches.length < 2 && pinch) { pinch = null; setTimeout(() => S.pinch = false, 50); } });
+function cancelDraft() {
+  const d = S.draft; S.draft = null; if (!d) return;
+  d.pg.annots = d.pg.annots.filter(a => a !== d.a); drawOv(d.pg);
+}
+$('#zfo').onclick = () => setZoom(S.zoom / 1.2); $('#zfi').onclick = () => setZoom(S.zoom * 1.2);
+$('#zf').onclick = () => $('#bFit').click();
+$('.zoomfab').addEventListener('pointerdown', e => { if (S.editing) e.preventDefault(); });
+$('header').addEventListener('pointerdown', e => { if (S.editing && e.target.closest('#bZi,#bZo,#bFit')) e.preventDefault(); });
 $('#bSide').onclick = () => { $('#side').hidden = !$('#side').hidden; if (!$('#side').hidden) thumbs(); };
 $('#bOpen').onclick = $('#eOpen').onclick = () => $('#fOpen').click();
 $('#eBlank').onclick = newBlank;
@@ -752,6 +799,9 @@ addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (S.pages.length) exportDlg(S.pages, 'save'); return; }
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); $('#fOpen').click(); return; }
+  if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); return setZoom(S.zoom * 1.2); }
+  if (mod && e.key === '-') { e.preventDefault(); return setZoom(S.zoom / 1.2); }
+  if (mod && e.key === '0') { e.preventDefault(); return $('#bFit').click(); }
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); $('#bUndo').click(); return; }
   if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); $('#bRedo').click(); return; }
