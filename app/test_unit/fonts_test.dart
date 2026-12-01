@@ -19,6 +19,18 @@ void main() {
     expect(b[2], closeTo(217.5, 1.5));
     expect(b[3], closeTo(142.5, 1.5));
     expect(PdfImageFinder.findAll(await File('test_unit/fixtures/chrome.pdf').readAsBytes()), isEmpty);
+    final os = PdfImageFinder.findAll(await File('test_unit/fixtures/img_objstm.pdf').readAsBytes());
+    print('IMAGES objstm $os');
+    expect(os[0]!.first[0], closeTo(67.5, 1.5));
+    final rl = PdfImageFinder.findAll(await File('test_unit/fixtures/rl.pdf').readAsBytes());
+    print('IMAGES reportlab $rl');
+    expect(rl[0], hasLength(2));
+    expect(rl[0]![0], [closeTo(100, 1), closeTo(252, 1), closeTo(250, 1), closeTo(342, 1)]);
+    expect(rl[0]![1], [closeTo(300, 1), closeTo(482, 1), closeTo(400, 1), closeTo(542, 1)]);
+    final lo = PdfImageFinder.findAll(await File('test_unit/fixtures/lo_img.pdf').readAsBytes());
+    print('IMAGES libreoffice $lo');
+    expect(lo[0]!.first[0], closeTo(94, 2));
+    expect(lo[0]!.first[1], closeTo(54, 2));
   });
   test('system font names', () {
     final idx = SystemFonts.scan(['/usr/share/fonts']);

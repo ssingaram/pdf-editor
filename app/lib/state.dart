@@ -503,18 +503,69 @@ class EditorState extends ChangeNotifier {
     tool = t;
     if (t != Tool.select) {
       sel = null;
+      multi.clear();
       clearImageModes();
     }
     notifyListeners();
+  }
+
+  /// Extra items selected together with [sel] (same page), for aligning and moving as a group.
+  final Set<int> multi = {};
+  bool multiMode = false; // touch: taps add to the selection
+
+  /// Ids of everything selected on the selected page.
+  Set<int> get selIds {
+    final s = sel;
+    if (s == null) return const {};
+    return multi.contains(s.annot) ? Set.of(multi) : {s.annot};
+  }
+
+  List<Annot> get selectedAll {
+    final s = sel;
+    final p = s == null ? null : pageById(s.page);
+    if (p == null) return const [];
+    final ids = selIds;
+    return [for (final a in p.annots) if (ids.contains(a.id)) a];
+  }
+
+  /// Add or remove an item from the multiple selection.
+  void toggleInSelection(PageItem p, Annot a) {
+    final cur = sel;
+    if (cur == null || cur.page != p.id) {
+      multi
+        ..clear()
+        ..add(a.id);
+      sel = (page: p.id, annot: a.id);
+      return;
+    }
+    if (!multi.contains(cur.annot)) {
+      multi
+        ..clear()
+        ..add(cur.annot);
+    }
+    if (multi.contains(a.id) && multi.length > 1) {
+      multi.remove(a.id);
+      if (cur.annot == a.id) sel = (page: p.id, annot: multi.first);
+    } else {
+      multi.add(a.id);
+      sel = (page: p.id, annot: a.id);
+    }
+  }
+
+  void selectOnly(PageItem p, Annot a) {
+    multi.clear();
+    sel = (page: p.id, annot: a.id);
   }
 
   void deleteSelected() {
     final s = sel;
     if (s == null) return;
     final p = pageById(s.page);
-    final a = selected;
-    p?.annots.removeWhere((x) => x.id == s.annot || (a?.link != null && x.id == a!.link));
+    final items = selectedAll;
+    final ids = {for (final a in items) a.id, for (final a in items) if (a.link != null) a.link!};
+    p?.annots.removeWhere((x) => ids.contains(x.id));
     sel = null;
+    multi.clear();
     commit();
   }
 

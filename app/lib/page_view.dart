@@ -131,6 +131,35 @@ Annot? hitTest(EditorState s, PageItem p, Offset pt, double tol) {
   return null;
 }
 
+/// Bounding box of an item as it sits on the page (unrotated page points).
+Rect annotBounds(EditorState s, PageItem p, Annot a) {
+  final turns = s.totalRot(p);
+  Rect around(List<Offset> pts) {
+    var r = Rect.fromPoints(pts.first, pts.first);
+    for (final q in pts.skip(1)) {
+      r = r.expandToInclude(Rect.fromPoints(q, q));
+    }
+    return r;
+  }
+
+  switch (a.type) {
+    case AType.text:
+      final sz = textSize(a, s), t = -turns * math.pi / 2;
+      return around([for (final c in [Offset.zero, Offset(sz.width, 0), Offset(0, sz.height), Offset(sz.width, sz.height)]) a.a + _rot(c, t)]);
+    case AType.image:
+      final g = ImgGeo(a, turns);
+      return around([
+        for (final c in [Offset(-a.w / 2, -a.h / 2), Offset(a.w / 2, -a.h / 2), Offset(-a.w / 2, a.h / 2), Offset(a.w / 2, a.h / 2)]) a.a + g.uToPage(g.c + _rot(c, a.angle))
+      ]);
+    case AType.pen:
+      return a.pts.isEmpty ? Rect.fromPoints(a.a, a.a) : around(a.pts);
+    case AType.line:
+      return Rect.fromPoints(a.a, a.b);
+    default:
+      return a.rect;
+  }
+}
+
 Offset _rot(Offset v, double t) => Offset(v.dx * math.cos(t) - v.dy * math.sin(t), v.dx * math.sin(t) + v.dy * math.cos(t));
 
 /// Geometry of an image annotation: page point -> image-local point (centre origin, image axes).
@@ -149,8 +178,11 @@ class ImgGeo {
 }
 
 class OverlayPainter extends CustomPainter {
-  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft, {this.textLines = const [], this.hover, this.hoverBox, this.stroke});
+  OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft,
+      {this.textLines = const [], this.hover, this.hoverBox, this.stroke, this.selIds = const {}, this.guides = const []});
   final Rect? hoverBox;
+  final Set<int> selIds;
+  final List<(Offset, Offset)> guides;
   final EditorState s;
   final PageItem p;
   final double zoom;
@@ -220,12 +252,26 @@ class OverlayPainter extends CustomPainter {
           if (turns != 0) canvas.rotate(-turns * math.pi / 2);
           final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
           tp.paint(canvas, Offset.zero);
-          if (a.id == selId) _selBox(canvas, Offset.zero & tp.size);
+          if (selIds.contains(a.id) || a.id == selId) _selBox(canvas, Offset.zero & tp.size);
           canvas.restore();
         case AType.image:
           _paintImage(canvas, a, turns);
       }
-      if (a.id == selId && bounds != null) _selBox(canvas, bounds);
+      if ((selIds.contains(a.id) || a.id == selId) && bounds != null) _selBox(canvas, bounds);
+    }
+    // alignment guides while dragging
+    if (guides.isNotEmpty) {
+      final gp = Paint()
+        ..color = const Color(0xFFE5197E)
+        ..strokeWidth = 1.2 / zoom;
+      for (final (a, b) in guides) {
+        final len = (b - a).distance;
+        if (len <= 0) continue;
+        final dir = (b - a) / len;
+        for (double t = 0; t < len; t += 8 / zoom) {
+          canvas.drawLine(a + dir * t, a + dir * math.min(len, t + 4 / zoom), gp);
+        }
+      }
     }
   }
 
@@ -237,7 +283,8 @@ class OverlayPainter extends CustomPainter {
     canvas.translate(a.w / 2, a.h / 2);
     if (a.angle != 0) canvas.rotate(a.angle);
     final r = Rect.fromLTWH(-a.w / 2, -a.h / 2, a.w, a.h);
-    final selected = a.id == selId;
+    final selected = a.id == selId && selIds.length <= 1;
+    final inGroup = !selected && selIds.contains(a.id);
     final pic = selected && s.previewFor == a.id && s.preview != null ? s.preview! : im?.image;
     if (pic != null) {
       final paint = Paint()
@@ -265,7 +312,23 @@ class OverlayPainter extends CustomPainter {
         canvas.restore();
       }
     }
+    if (inGroup) _selBox(canvas, r);
     if (selected) {
+      if (s.imgMode != 'crop') {
+        // move handle (works in every image mode)
+        final m = Offset(r.left - 16 / zoom, r.top - 16 / zoom);
+        canvas.drawLine(m, r.topLeft, Paint()
+          ..color = const Color(0xFFD6342C)
+          ..strokeWidth = 1.5 / zoom);
+        canvas.drawCircle(m, 9 / zoom, Paint()..color = const Color(0xFFD6342C));
+        final w = Paint()
+          ..color = Colors.white
+          ..strokeWidth = 1.6 / zoom
+          ..strokeCap = StrokeCap.round;
+        final k = 5 / zoom;
+        canvas.drawLine(m - Offset(k, 0), m + Offset(k, 0), w);
+        canvas.drawLine(m - Offset(0, k), m + Offset(0, k), w);
+      }
       if (s.imgMode == 'crop') {
         final c = s.crop;
         final cr = Rect.fromLTRB(r.left + c.left * a.w, r.top + c.top * a.h, r.left + c.right * a.w, r.top + c.bottom * a.h);
@@ -444,12 +507,88 @@ class _PageWidgetState extends State<PageWidget> {
 
   bool _lifting = false;
 
+  // ---- moving one item or a group, with alignment guides ----
+  Map<int, Annot> _group = {};
+  List<Annot> _groupObjs = [];
+  Rect _r0 = Rect.zero;
+  List<Rect> _targets = [];
+  List<(Offset, Offset)> _guides = const [];
+
+  void _beginMove(Annot hit) {
+    final ids = s.sel?.page == p.id && s.selIds.contains(hit.id) ? s.selIds : {hit.id};
+    _groupObjs = [for (final a in p.annots) if (ids.contains(a.id)) a];
+    if (_groupObjs.isEmpty) _groupObjs = [hit];
+    _group = {for (final a in _groupObjs) a.id: a.copy()};
+    _r0 = _groupObjs.map((a) => annotBounds(s, p, a)).reduce((x, y) => x.expandToInclude(y));
+    _drag = hit;
+    _orig = hit.copy();
+    _mode = _Drag.move;
+    final moving = {for (final a in _groupObjs) a.id, for (final a in _groupObjs) if (a.link != null) a.link!};
+    _targets = [
+      Offset.zero & s.baseSize(p),
+      for (final a in p.annots)
+        if (!moving.contains(a.id)) annotBounds(s, p, a),
+      for (final l in s.linesOf(p))
+        if (!s.coveredByWhiteout(p, l.bounds)) l.bounds,
+      for (final r in s.imageRectsOf(p))
+        if (!s.coveredByWhiteout(p, r)) r,
+    ];
+  }
+
+  void _moveGroup(Offset pt) {
+    var d = pt - _down!;
+    final guides = <(Offset, Offset)>[];
+    if (!HardwareKeyboard.instance.isAltPressed) {
+      final r = _r0.shift(d), thr = 6 / s.zoom;
+      double bestX = thr, bestY = thr;
+      double? dx, dy, lx, ly;
+      Rect? tx, ty;
+      for (final t in _targets) {
+        for (final tv in [t.left, t.center.dx, t.right]) {
+          for (final mv in [r.left, r.center.dx, r.right]) {
+            if ((tv - mv).abs() < bestX) {
+              bestX = (tv - mv).abs();
+              dx = tv - mv;
+              lx = tv;
+              tx = t;
+            }
+          }
+        }
+        for (final tv in [t.top, t.center.dy, t.bottom]) {
+          for (final mv in [r.top, r.center.dy, r.bottom]) {
+            if ((tv - mv).abs() < bestY) {
+              bestY = (tv - mv).abs();
+              dy = tv - mv;
+              ly = tv;
+              ty = t;
+            }
+          }
+        }
+      }
+      d += Offset(dx ?? 0, dy ?? 0);
+      final r2 = _r0.shift(d), e = 6 / s.zoom;
+      if (lx != null && tx != null) guides.add((Offset(lx, math.min(r2.top, tx.top) - e), Offset(lx, math.max(r2.bottom, tx.bottom) + e)));
+      if (ly != null && ty != null) guides.add((Offset(math.min(r2.left, ty.left) - e, ly), Offset(math.max(r2.right, ty.right) + e, ly)));
+    }
+    _guides = guides;
+    for (final a in _groupObjs) {
+      final o = _group[a.id];
+      if (o == null) continue;
+      a
+        ..a = o.a
+        ..b = o.b
+        ..pts = List.of(o.pts)
+        ..shift(d);
+    }
+  }
+
   /// Turn the PDF's own line or picture into a selected item; if the button is
   /// still held when it's ready, keep dragging it.
-  Future<void> _lift(TLine? l, Rect? ir) async {
+  Future<void> _lift(TLine? l, Rect? ir, {bool additive = false}) async {
     if (_lifting) return;
     _lifting = true;
     final downAt = _down;
+    final keep = additive && s.sel?.page == p.id ? s.selIds : <int>{};
     Annot? a;
     try {
       if (l != null) {
@@ -462,10 +601,13 @@ class _PageWidgetState extends State<PageWidget> {
       _lifting = false;
     }
     if (!mounted) return;
+    if (a != null) {
+      s.multi.clear();
+      if (keep.isNotEmpty) s.multi.addAll({...keep, a.id});
+      s.sel = (page: p.id, annot: a.id);
+    }
     if (a != null && _down != null && identical(_down, downAt)) {
-      _drag = a;
-      _orig = a.copy();
-      _mode = _Drag.move;
+      _beginMove(a);
     } else if (_down == null) {
       _lock(false);
     }
@@ -541,6 +683,12 @@ class _PageWidgetState extends State<PageWidget> {
       }
       _drag = null;
       return true; // swallow taps outside the crop box while cropping
+    }
+    // the move handle above the top-left corner
+    final mk = Offset(-hw - 16 / s.zoom, -hh - 16 / s.zoom);
+    if ((l - mk).distance < tol * 1.4) {
+      _mode = _Drag.move;
+      return true;
     }
     if (s.imgMode == 'paint' || s.imgMode == 'erase') {
       if (!g.inside(pt)) {
@@ -622,7 +770,13 @@ class _PageWidgetState extends State<PageWidget> {
 
   /// Abandon the gesture in progress (a second finger started a pinch-zoom).
   void _cancelGesture() {
-    if (_drag != null && _orig != null && _mode != _Drag.paint && _mode != _Drag.crop) {
+    if (_mode == _Drag.move) {
+      for (final a in _groupObjs) {
+        final o = _group[a.id];
+        if (o != null) a..a = o.a..b = o.b..pts = List.of(o.pts);
+      }
+      _guides = const [];
+    } else if (_drag != null && _orig != null && _mode != _Drag.paint && _mode != _Drag.crop) {
       _drag!
         ..a = _orig!.a
         ..b = _orig!.b
@@ -663,6 +817,7 @@ class _PageWidgetState extends State<PageWidget> {
     // an image, a shape) selects it and lets you drag it, as in the Select tool.
     if (s.tool == Tool.edittext || s.tool == Tool.text) {
       if (_startImageDrag(pt)) {
+        if (_mode == _Drag.move) _beginMove(_drag!);
         _grabbed = true;
         _lock(true);
         setState(() {});
@@ -671,10 +826,8 @@ class _PageWidgetState extends State<PageWidget> {
       final hit = hitTest(s, p, pt, tol);
       if (hit != null && hit.type != AType.whiteout && hit.type != AType.highlight) {
         if (s.sel?.annot != hit.id) s.clearImageModes();
-        s.sel = (page: p.id, annot: hit.id);
-        _drag = hit;
-        _orig = hit.copy();
-        _mode = _Drag.move;
+        if (!(s.sel?.page == p.id && s.selIds.contains(hit.id))) s.selectOnly(p, hit);
+        _beginMove(hit);
         _grabbed = true;
         _lock(true);
         s.touch();
@@ -684,17 +837,29 @@ class _PageWidgetState extends State<PageWidget> {
     }
     switch (s.tool) {
       case Tool.select:
-        if (_startImageDrag(pt)) {
+        final kb = HardwareKeyboard.instance;
+        final additive = s.multiMode || kb.isShiftPressed || kb.isControlPressed || kb.isMetaPressed;
+        if (!additive && s.selIds.length <= 1 && _startImageDrag(pt)) {
+          if (_mode == _Drag.move) _beginMove(_drag!);
           _lock(true);
           break;
         }
         final hit = hitTest(s, p, pt, tol);
         if (hit != null) {
-          if (s.sel?.annot != hit.id) s.clearImageModes();
-          s.sel = (page: p.id, annot: hit.id);
-          _drag = hit;
-          _orig = hit.copy();
-          _mode = _Drag.move;
+          if (additive) {
+            s.toggleInSelection(p, hit);
+            s.clearImageModes();
+            if (!s.selIds.contains(hit.id)) {
+              s.touch();
+              break; // removed from the selection
+            }
+          } else if (s.sel?.page == p.id && s.selIds.contains(hit.id)) {
+            s.sel = (page: p.id, annot: hit.id); // keep the group, drag it
+          } else {
+            if (s.sel?.annot != hit.id) s.clearImageModes();
+            s.selectOnly(p, hit);
+          }
+          _beginMove(hit);
           _lock(true);
           s.touch();
         } else {
@@ -703,9 +868,10 @@ class _PageWidgetState extends State<PageWidget> {
           final ir = l == null && s.totalRot(p) == 0 ? _pdfImageAt(pt) : null;
           if (l != null || ir != null) {
             _lock(true);
-            _lift(l, ir);
-          } else if (s.sel != null) {
+            _lift(l, ir, additive: additive);
+          } else if (s.sel != null && !additive) {
             s.sel = null;
+            s.multi.clear();
             s.clearImageModes();
             s.touch();
           }
@@ -740,14 +906,10 @@ class _PageWidgetState extends State<PageWidget> {
     final pt = _pt(e.localPosition);
     if ((pt - _down!).distance * s.zoom > 3) _moved = true;
     if (_drag != null && _orig != null) {
-      if (_drag!.type == AType.image && _mode != _Drag.none) {
+      if (_mode == _Drag.move) {
+        if (_moved) _moveGroup(pt);
+      } else if (_drag!.type == AType.image && _mode != _Drag.none) {
         _dragImage(pt);
-      } else if (_moved) {
-        _drag!
-          ..a = _orig!.a
-          ..b = _orig!.b
-          ..pts = List.of(_orig!.pts)
-          ..shift(pt - _down!);
       }
       setState(() {});
       return;
@@ -768,6 +930,7 @@ class _PageWidgetState extends State<PageWidget> {
     if (_down == null) return;
     _down = null;
     _lock(false);
+    _guides = const [];
     if (_drag != null) {
       final a = _drag!, mode = _mode;
       _drag = null;
@@ -1032,6 +1195,8 @@ class _PageWidgetState extends State<PageWidget> {
                     },
                     child: CustomPaint(
                         painter: OverlayPainter(s, p, zoom, sel, _draft,
+                            selIds: sel == null ? const {} : s.selIds,
+                            guides: _guides,
                             textLines: editing ? s.linesOf(p).where((l) => !s.coveredByWhiteout(p, l.bounds)).toList() : const [],
                             hover: _hover,
                             hoverBox: selecting && _down == null ? _hoverBox : null,

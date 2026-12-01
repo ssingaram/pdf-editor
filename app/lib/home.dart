@@ -1419,6 +1419,36 @@ class _HomeState extends State<Home> {
         children.add(Text(hint, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)));
       }
     }
+    // ---- multiple selection and alignment ----
+    if (s.hasDoc && (t == Tool.select || a != null) && s.editingText == null) {
+      final n = s.selIds.length;
+      children.insertAll(0, [
+        btn(Icons.library_add_check_outlined, 'Select several (or hold Shift/Ctrl while clicking)', () => setState(() => s.multiMode = !s.multiMode), active: s.multiMode),
+        if (a != null)
+          PopupMenuButton<String>(
+            tooltip: n > 1 ? 'Align the $n selected items' : 'Align to the page',
+            icon: const Icon(Icons.align_horizontal_left, size: 21),
+            onSelected: _align,
+            itemBuilder: (_) => [
+              PopupMenuItem(enabled: false, height: 28, child: Text(n > 1 ? 'Align $n items' : 'Align to page', style: const TextStyle(fontSize: 12))),
+              const PopupMenuItem(value: 'left', child: ListTile(dense: true, leading: Icon(Icons.align_horizontal_left), title: Text('Left'))),
+              const PopupMenuItem(value: 'hcenter', child: ListTile(dense: true, leading: Icon(Icons.align_horizontal_center), title: Text('Centre'))),
+              const PopupMenuItem(value: 'right', child: ListTile(dense: true, leading: Icon(Icons.align_horizontal_right), title: Text('Right'))),
+              const PopupMenuDivider(),
+              const PopupMenuItem(value: 'top', child: ListTile(dense: true, leading: Icon(Icons.align_vertical_top), title: Text('Top'))),
+              const PopupMenuItem(value: 'vcenter', child: ListTile(dense: true, leading: Icon(Icons.align_vertical_center), title: Text('Middle'))),
+              const PopupMenuItem(value: 'bottom', child: ListTile(dense: true, leading: Icon(Icons.align_vertical_bottom), title: Text('Bottom'))),
+              if (n > 2) ...[
+                const PopupMenuDivider(),
+                const PopupMenuItem(value: 'distH', child: ListTile(dense: true, leading: Icon(Icons.horizontal_distribute), title: Text('Space evenly across'))),
+                const PopupMenuItem(value: 'distV', child: ListTile(dense: true, leading: Icon(Icons.vertical_distribute), title: Text('Space evenly down'))),
+              ],
+            ],
+          ),
+        if (n > 1) Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text('$n selected', style: const TextStyle(fontWeight: FontWeight.w600))),
+        const VerticalDivider(width: 16, indent: 12, endIndent: 12),
+      ]);
+    }
     return TextFieldTapRegion(
       child: Material(
         color: Theme.of(context).colorScheme.surfaceContainerLow,
@@ -1435,6 +1465,41 @@ class _HomeState extends State<Home> {
   }
 
   Widget gapW(double w) => SizedBox(width: w);
+
+  /// Line up the selected items with each other (or one item with the page).
+  void _align(String how) {
+    final p = _selPage;
+    final items = s.selectedAll;
+    if (p == null || items.isEmpty) return;
+    final rs = {for (final a in items) a.id: annotBounds(s, p, a)};
+    final ref = items.length == 1 ? Offset.zero & s.baseSize(p) : rs.values.reduce((x, y) => x.expandToInclude(y));
+    if (how == 'distH' || how == 'distV') {
+      if (items.length < 3) return;
+      final h = how == 'distH';
+      final sorted = [...items]..sort((x, y) => h ? rs[x.id]!.left.compareTo(rs[y.id]!.left) : rs[x.id]!.top.compareTo(rs[y.id]!.top));
+      final total = sorted.fold<double>(0, (v, a) => v + (h ? rs[a.id]!.width : rs[a.id]!.height));
+      final gap = ((h ? ref.width : ref.height) - total) / (sorted.length - 1);
+      var at = h ? ref.left : ref.top;
+      for (final a in sorted) {
+        final r = rs[a.id]!;
+        a.shift(h ? Offset(at - r.left, 0) : Offset(0, at - r.top));
+        at += (h ? r.width : r.height) + gap;
+      }
+    } else {
+      for (final a in items) {
+        final r = rs[a.id]!;
+        a.shift(switch (how) {
+          'left' => Offset(ref.left - r.left, 0),
+          'hcenter' => Offset(ref.center.dx - r.center.dx, 0),
+          'right' => Offset(ref.right - r.right, 0),
+          'top' => Offset(0, ref.top - r.top),
+          'vcenter' => Offset(0, ref.center.dy - r.center.dy),
+          _ => Offset(0, ref.bottom - r.bottom),
+        });
+      }
+    }
+    s.commit();
+  }
 
   void _deleteSel() {
     final a = s.selected;
@@ -1914,7 +1979,11 @@ class _HomeState extends State<Home> {
         const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true): s.redo,
         const SingleActivator(LogicalKeyboardKey.delete): () => s.editingText == null ? _deleteSel() : null,
         const SingleActivator(LogicalKeyboardKey.backspace): () => s.editingText == null ? _deleteSel() : null,
-        const SingleActivator(LogicalKeyboardKey.escape): () => s.setTool(Tool.select),
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          s.multi.clear();
+          s.multiMode = false;
+          s.setTool(Tool.select);
+        },
       },
       child: Focus(
         autofocus: true,

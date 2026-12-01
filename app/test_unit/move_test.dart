@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf_editor/home.dart';
 import 'package:pdf_editor/page_view.dart';
@@ -120,5 +121,63 @@ void main() {
     expect(s.editingText, a.id);
     expect(a.a.dx, greaterThan(125));
     expect(a.a.dy, greaterThan(110));
+  });
+
+  testWidgets('shift-click several items, align them, drag them together', (tester) async {
+    final (s, origin) = await setUpEditor(tester);
+    final a = Annot(id: s.nextId(), type: AType.whiteout, a: const Offset(100, 100), b: const Offset(200, 140));
+    final b = Annot(id: s.nextId(), type: AType.whiteout, a: const Offset(260, 300), b: const Offset(330, 330));
+    s.pages.first.annots.addAll([a, b]);
+    s.touch();
+    await tester.pump();
+    await tester.tapAt(origin + const Offset(150, 120));
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tapAt(origin + const Offset(290, 310));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    print('multi ${s.selIds}');
+    expect(s.selIds, {a.id, b.id});
+    // align left through the menu
+    await tester.tap(find.byTooltip('Align the 2 selected items'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Left'));
+    await tester.pumpAndSettle();
+    expect(b.a.dx, closeTo(100, .01));
+    // drag the group (Alt held: no snapping)
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    final g = await tester.startGesture(origin + const Offset(150, 120), kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await tester.pump();
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(const Offset(3, 2));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pump();
+    expect(a.a, const Offset(130, 120));
+    expect(b.a, const Offset(130, 320));
+  });
+
+  testWidgets('dragging snaps to another item and shows a guide', (tester) async {
+    final (s, origin) = await setUpEditor(tester);
+    final a = Annot(id: s.nextId(), type: AType.whiteout, a: const Offset(100, 100), b: const Offset(200, 140));
+    final b = Annot(id: s.nextId(), type: AType.whiteout, a: const Offset(303, 300), b: const Offset(343, 330));
+    s.pages.first.annots.addAll([a, b]);
+    s.touch();
+    await tester.pump();
+    // drag b so its left edge comes within a few points of a's left edge (100)
+    final g = await tester.startGesture(origin + const Offset(320, 310), kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await tester.pump();
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(const Offset(-20, -3));
+      await tester.pump();
+    }
+    final painter = tester.widgetList<CustomPaint>(find.byType(CustomPaint)).map((c) => c.painter).whereType<OverlayPainter>().first;
+    print('guides ${painter.guides} b=${b.a}');
+    expect(painter.guides, isNotEmpty);
+    await g.up();
+    await tester.pump();
+    expect(b.a.dx, closeTo(100, .01));
   });
 }
