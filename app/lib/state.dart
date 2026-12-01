@@ -132,7 +132,7 @@ class TLine {
 double plausibleSize(double reported, double lineHeight) {
   if (lineHeight <= 0) return reported;
   if (reported > lineHeight * .5 && reported < lineHeight * 1.05) return reported;
-  return lineHeight * .8;
+  return lineHeight;
 }
 
 enum FieldKind { text, check, combo, radio }

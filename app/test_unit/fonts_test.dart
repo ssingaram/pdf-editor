@@ -9,7 +9,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final name in ['emb.pdf', 'lo.pdf', 'a.pdf', 'skia.pdf']) {
+  for (final name in ['emb.pdf', 'lo.pdf', 'a.pdf', 'skia.pdf', 'scaled.pdf']) {
     test('fonts and text lines in $name', () async {
       final bytes = await File('test_unit/fixtures/$name').readAsBytes();
       final fonts = await PdfFontExtractor.extract(bytes);
