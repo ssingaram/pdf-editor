@@ -709,7 +709,7 @@ class _HomeState extends State<Home> {
         if (w > 0 && n > 3) {
           final r = l.bounds.width / w;
           if (r < .85 || r > 1.15) {
-            sz = (sz * r).clamp(h > 0 ? h * .5 : 1.0, h > 0 ? h * 1.0 : 500.0);
+            sz = (sz * r).clamp(h > 0 ? h * .5 : 1.0, h > 0 ? h * 1.6 : 500.0);
             w = widthAt(sz);
           }
         }

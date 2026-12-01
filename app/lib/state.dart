@@ -151,7 +151,22 @@ String wordText(sf.TextWord w, double size) {
 List<TLine> buildLines(List<sf.TextLine> ex) {
   final out = <TLine>[];
   for (final l in ex) {
-    final words = l.wordCollection.where((w) => w.text.trim().isNotEmpty).toList();
+    // The extractor also splits words at kerning adjustments and reports real
+    // spaces as separate words, so a space goes in only where the PDF had one
+    // or where the gap between two words is space-sized.
+    final all = l.wordCollection;
+    final spaceBefore = <sf.TextWord>{};
+    final words = <sf.TextWord>[];
+    var pendingSpace = false;
+    for (final w in all) {
+      if (w.text.trim().isEmpty) {
+        pendingSpace = true;
+        continue;
+      }
+      if (pendingSpace && words.isNotEmpty) spaceBefore.add(w);
+      pendingSpace = false;
+      words.add(w);
+    }
     if (words.isEmpty) continue;
     double sizeOf(sf.TextWord w) => plausibleSize(w.fontSize, w.bounds.height);
     var run = <sf.TextWord>[words.first];
@@ -159,7 +174,12 @@ List<TLine> buildLines(List<sf.TextLine> ex) {
       final f = run.first;
       final b = run.map((w) => w.bounds).reduce((a, c) => a.expandToInclude(c));
       final size = plausibleSize(f.fontSize, b.height);
-      final text = run.map((w) => wordText(w, size)).join(' ');
+      final sb = StringBuffer(wordText(run.first, size));
+      for (var i = 1; i < run.length; i++) {
+        if (spaceBefore.contains(run[i]) || run[i].bounds.left - run[i - 1].bounds.right > size * .2) sb.write(' ');
+        sb.write(wordText(run[i], size));
+      }
+      final text = sb.toString();
       out.add(TLine(text: text, bounds: b, size: size, font: f.fontName, bold: _isBold(f.fontName, f.fontStyle), italic: _isItalic(f.fontName, f.fontStyle)));
     }
 
@@ -184,7 +204,7 @@ List<TLine> buildLines(List<sf.TextLine> ex) {
 /// is reliable, so use it whenever the reported size disagrees with it.
 double plausibleSize(double reported, double lineHeight) {
   if (lineHeight <= 0) return reported;
-  if (reported > lineHeight * .5 && reported < lineHeight * 1.05) return reported;
+  if (reported > lineHeight * .5 && reported < lineHeight * 1.6) return reported;
   return lineHeight;
 }
 
@@ -330,12 +350,16 @@ class EditorState extends ChangeNotifier {
     final fonts = docFonts[src] ??= await PdfFontExtractor.extract(sources[src].bytes);
     final n = normFontName(fontName);
     if (n.isEmpty) return null;
-    if (fonts[n] != null) return fonts[n];
+    bool styled(String k, String re) => RegExp(re).hasMatch(k);
+    const boldRe = r'bold|black|heavy|semibold|demi', italRe = r'italic|oblique';
+    // Exact name, unless the text is bold/italic and a styled variant exists
+    // (some extractors report the family name for every style).
+    if (fonts[n] != null && styled(n, boldRe) == bold && styled(n, italRe) == italic) return fonts[n];
     String? best;
     var bestScore = -1 << 30;
     for (final k in fonts.keys) {
       if (!(k.startsWith(n) || n.startsWith(k))) continue;
-      final kb = RegExp(r'bold|black|heavy|semibold|demi').hasMatch(k), ki = RegExp(r'italic|oblique').hasMatch(k);
+      final kb = styled(k, boldRe), ki = styled(k, italRe);
       final score = (kb == bold ? 10 : 0) + (ki == italic ? 10 : 0) - (k.length - n.length).abs();
       if (score > bestScore) {
         bestScore = score;
