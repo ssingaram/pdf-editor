@@ -685,26 +685,39 @@ class _HomeState extends State<Home> {
         df = await s.docFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
       } catch (_) {}
     }
-    final size = double.parse(l.size.toStringAsFixed(2));
+    var size = double.parse(l.size.toStringAsFixed(2));
     final text = l.text;
     final n = text.runes.length;
-    // Spacing that makes the replacement exactly as wide as the original line.
+    final h = l.bounds.height;
     final t = Annot(id: s.nextId(), type: AType.text, a: l.bounds.topLeft, text: text, size: size, color: fg, bold: l.bold, italic: l.italic, fam: fam, font: fam);
-    try {
-      final w = pdfFont(t).measureString(text).width;
-      if (n > 1 && (l.bounds.width / w - 1).abs() > .02) t.lsStd = ((l.bounds.width - w) / n).clamp(-size * .3, size * .5);
-    } catch (_) {}
-    if (df != null && df.covers(text)) {
-      final pf = df.pdfFont(size);
-      if (pf != null) {
-        t
-          ..font = 'doc'
-          ..docFont = '${p.src}|${_fontKey(p.src, df)}';
-        try {
-          final w = pf.measureString(text).width;
-          if (n > 1 && (l.bounds.width / w - 1).abs() > .02) t.lsDoc = ((l.bounds.width - w) / n).clamp(-size * .3, size * .5);
-        } catch (_) {}
-      }
+    // Size and spacing that make the replacement as wide as the original line.
+    // Large mismatches mean the size is off, so correct the size (within what the
+    // line height allows) and only use letter spacing for the small remainder.
+    double fit(double Function(double sz) widthAt) {
+      var sz = size;
+      try {
+        var w = widthAt(sz);
+        if (w > 0 && n > 3) {
+          final r = l.bounds.width / w;
+          if (r < .85 || r > 1.15) {
+            sz = (sz * r).clamp(h > 0 ? h * .5 : 1.0, h > 0 ? h * 1.0 : 500.0);
+            w = widthAt(sz);
+          }
+        }
+        size = sz;
+        if (w > 0 && n > 1 && (l.bounds.width / w - 1).abs() > .02) return ((l.bounds.width - w) / n).clamp(-sz * .12, sz * .5);
+      } catch (_) {}
+      return 0;
+    }
+
+    t.lsStd = fit((sz) => pdfFont(t..size = sz).measureString(text).width);
+    t.size = double.parse(size.toStringAsFixed(2));
+    if (df != null && df.covers(text) && df.pdfFont(size) != null) {
+      t
+        ..font = 'doc'
+        ..docFont = '${p.src}|${_fontKey(p.src, df)}';
+      t.lsDoc = fit((sz) => df!.pdfFont(sz)?.measureString(text).width ?? 0);
+      t.size = double.parse(size.toStringAsFixed(2));
     }
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
     t.link = wo.id;

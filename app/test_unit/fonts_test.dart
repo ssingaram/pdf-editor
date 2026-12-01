@@ -4,11 +4,12 @@ import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf_editor/fonts.dart';
+import 'package:pdf_editor/state.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final name in ['emb.pdf', 'lo.pdf', 'a.pdf']) {
+  for (final name in ['emb.pdf', 'lo.pdf', 'a.pdf', 'skia.pdf']) {
     test('fonts and text lines in $name', () async {
       final bytes = await File('test_unit/fixtures/$name').readAsBytes();
       final fonts = await PdfFontExtractor.extract(bytes);
@@ -43,6 +44,10 @@ void main() {
       final back = sf.PdfDocument(inputBytes: saved);
       print('$name ROUNDTRIP "${sf.PdfTextExtractor(back).extractText().replaceAll('\n', ' | ')}"');
       back.dispose();
+      for (final l in lines) {
+        print('$name SIZE reported=${l.fontSize} height=${l.bounds.height.toStringAsFixed(2)} used=${plausibleSize(l.fontSize, l.bounds.height).toStringAsFixed(2)} "${l.text}"');
+        expect(plausibleSize(l.fontSize, l.bounds.height), lessThan(l.bounds.height * 1.06));
+      }
       d.dispose();
       expect(lines, isNotEmpty);
     });

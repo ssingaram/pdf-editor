@@ -126,6 +126,15 @@ class TLine {
   final bool bold, italic, ocr;
 }
 
+/// The reported font size can be wrong when a PDF scales text with its text matrix
+/// (e.g. browser "print to PDF": size 1 font scaled up). The line's height on the page
+/// is reliable, so use it whenever the reported size disagrees with it.
+double plausibleSize(double reported, double lineHeight) {
+  if (lineHeight <= 0) return reported;
+  if (reported > lineHeight * .5 && reported < lineHeight * 1.05) return reported;
+  return lineHeight * .8;
+}
+
 enum FieldKind { text, check, combo, radio }
 
 /// A fillable form field of a source document (read with Syncfusion).
@@ -265,7 +274,7 @@ class EditorState extends ChangeNotifier {
             final f = run.first;
             final b = run.map((w) => w.bounds).reduce((a, c) => a.expandToInclude(c));
             final text = run.map((w) => w.text.trim()).join(' ');
-            out.add(TLine(text: text, bounds: b, size: f.fontSize, font: f.fontName, bold: isBold(f.fontName, f.fontStyle), italic: isItalic(f.fontName, f.fontStyle)));
+            out.add(TLine(text: text, bounds: b, size: plausibleSize(f.fontSize, b.height), font: f.fontName, bold: isBold(f.fontName, f.fontStyle), italic: isItalic(f.fontName, f.fontStyle)));
           }
 
           for (final w in words.skip(1)) {
