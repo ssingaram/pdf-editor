@@ -48,6 +48,19 @@ void main() {
       final back = sf.PdfDocument(inputBytes: saved);
       print('$name ROUNDTRIP "${sf.PdfTextExtractor(back).extractText().replaceAll('\n', ' | ')}"');
       back.dispose();
+      if (name == 'chrome.pdf' || name == 'nospace.pdf') {
+        for (final l in lines.take(3)) {
+          final ws = l.wordCollection;
+          for (var i = 0; i < ws.length; i++) {
+            final w = ws[i];
+            final gg = <String>[];
+            for (var j = 1; j < w.glyphs.length; j++) {
+              gg.add('${w.glyphs[j - 1].text}${w.glyphs[j].text}:${(w.glyphs[j].bounds.left - w.glyphs[j - 1].bounds.right).toStringAsFixed(1)}');
+            }
+            print('$name GAP word="${w.text}" l=${w.bounds.left.toStringAsFixed(1)} r=${w.bounds.right.toStringAsFixed(1)} ${gg.join(' ')}');
+          }
+        }
+      }
       for (final l in buildLines(lines)) {
         print('$name BUILT "${l.text}" font=${l.font} size=${l.size.toStringAsFixed(1)}');
         if (name == 'nospace.pdf' && l.text.contains('Prismark')) expect(l.text, '2026 IMPACT | Prismark: AI Reshapes the Global');
