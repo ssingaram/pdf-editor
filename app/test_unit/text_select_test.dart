@@ -29,8 +29,10 @@ void main() {
     await tester.pump();
     s.linesOf(s.pages.first);
     s.ensureLines(s.pages.first);
-    await tester.runAsync(() => Future.delayed(const Duration(seconds: 2)));
-    await tester.pump();
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    print('lines: ${s.linesOf(s.pages.first).map((l) => l.text).toList()}');
     return (s, tester.getTopLeft(find.byType(PageWidget).first));
   }
 
