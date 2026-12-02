@@ -179,7 +179,8 @@ class ImgGeo {
 
 class OverlayPainter extends CustomPainter {
   OverlayPainter(this.s, this.p, this.zoom, this.selId, this.draft,
-      {this.textLines = const [], this.hover, this.hoverBox, this.stroke, this.selIds = const {}, this.guides = const []});
+      {this.textLines = const [], this.hover, this.hoverBox, this.stroke, this.selIds = const {}, this.guides = const [], this.textSel = const []});
+  final List<Rect> textSel;
   final Rect? hoverBox;
   final Set<int> selIds;
   final List<(Offset, Offset)> guides;
@@ -204,6 +205,12 @@ class OverlayPainter extends CustomPainter {
       for (final l in textLines) {
         if (identical(l, hover)) canvas.drawRect(l.bounds.inflate(1), Paint()..color = const Color(0x22D6342C));
         canvas.drawRect(l.bounds.inflate(1), edge);
+      }
+    }
+    if (textSel.isNotEmpty) {
+      final tp = Paint()..color = const Color(0x553D8BFD);
+      for (final r in textSel) {
+        canvas.drawRect(r, tp);
       }
     }
     final hb = hoverBox;
@@ -507,6 +514,109 @@ class _PageWidgetState extends State<PageWidget> {
 
   bool _lifting = false;
 
+  // ---- Normal mode: selecting the PDF's text ----
+  bool _textSelecting = false;
+  Timer? _textTimer;
+  DateTime _lastTextTap = DateTime(0);
+  Offset _lastTextPt = Offset.zero;
+  int _clicks = 0;
+
+  List<TLine> get _textLines => s.linesOf(p);
+
+  /// Text position under [pt]; with [exact] false, the nearest one (for dragging).
+  TPos? _posAt(Offset pt, {bool exact = true}) {
+    final lines = _textLines;
+    int? best;
+    double bestD = double.infinity;
+    for (var i = 0; i < lines.length; i++) {
+      final b = lines[i].bounds;
+      if (s.coveredByWhiteout(p, b)) continue;
+      if (b.inflate(2).contains(pt)) {
+        best = i;
+        break;
+      }
+      if (exact) continue;
+      final dy = pt.dy < b.top ? b.top - pt.dy : (pt.dy > b.bottom ? pt.dy - b.bottom : 0.0);
+      final dx = pt.dx < b.left ? b.left - pt.dx : (pt.dx > b.right ? pt.dx - b.right : 0.0);
+      final d = dy * 4 + dx;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    if (best == null) return null;
+    final bx = lines[best].charBoxes;
+    var ch = bx.indexWhere((r) => pt.dx < r.center.dx);
+    if (ch < 0) ch = bx.length;
+    return (line: best, ch: ch);
+  }
+
+  void _selectWord(TPos pos) {
+    final t = _textLines[pos.line].text;
+    if (t.isEmpty) return;
+    var a = pos.ch.clamp(0, t.length - 1), b = a;
+    bool word(int i) => t[i].trim().isNotEmpty;
+    if (!word(a) && a > 0 && word(a - 1)) a = b = a - 1;
+    final w = word(a);
+    while (a > 0 && word(a - 1) == w) {
+      a--;
+    }
+    while (b < t.length && word(b) == w) {
+      b++;
+    }
+    s.textSel = TextSel(p.id, (line: pos.line, ch: a), (line: pos.line, ch: b));
+  }
+
+  void _textDown(Offset pt, ui.PointerDeviceKind kind) {
+    final pos = _posAt(pt);
+    final now = DateTime.now();
+    final quick = now.difference(_lastTextTap).inMilliseconds < 450 && (pt - _lastTextPt).distance * s.zoom < 8;
+    _clicks = quick ? _clicks + 1 : 1;
+    _lastTextTap = now;
+    _lastTextPt = pt;
+    if (s.sel != null) {
+      s.sel = null;
+      s.multi.clear();
+      s.clearImageModes();
+    }
+    if (pos == null) {
+      if (s.textSel != null) s.textSel = null;
+      s.touch();
+      return;
+    }
+    if (kind == ui.PointerDeviceKind.touch) {
+      // touch: hold to select a word (a quick swipe still scrolls)
+      if (s.textSel != null) s.textSel = null;
+      s.touch();
+      final downAt = _down;
+      _textTimer = Timer(const Duration(milliseconds: 450), () {
+        _textTimer = null;
+        if (!mounted || _down == null || !identical(_down, downAt)) return;
+        _lock(true);
+        HapticFeedback.selectionClick();
+        _selectWord(pos);
+        _textSelecting = true;
+        setState(() {});
+      });
+      return;
+    }
+    _lock(true);
+    final kb = HardwareKeyboard.instance;
+    final ts = s.textSel;
+    if (_clicks == 2) {
+      _selectWord(pos);
+    } else if (_clicks >= 3) {
+      final n = _textLines[pos.line].text.length;
+      s.textSel = TextSel(p.id, (line: pos.line, ch: 0), (line: pos.line, ch: n));
+    } else if (kb.isShiftPressed && ts != null && ts.page == p.id) {
+      ts.focus = pos;
+    } else {
+      s.textSel = TextSel(p.id, pos, pos);
+    }
+    _textSelecting = true;
+    s.touch();
+  }
+
   // ---- moving one item or a group, with alignment guides ----
   Map<int, Annot> _group = {};
   List<Annot> _groupObjs = [];
@@ -622,6 +732,7 @@ class _PageWidgetState extends State<PageWidget> {
       if (hit.type == AType.image) return null; // has its own frame
       return hit.type == AType.pen || hit.type == AType.line ? null : hit.rect;
     }
+    if (!s.editorMode) return null; // Normal mode doesn't pick up the PDF's own content
     if (s.intrinsicRot(p) == 0) {
       final l = _lineAt(pt);
       if (l != null) return l.bounds.inflate(1);
@@ -631,6 +742,7 @@ class _PageWidgetState extends State<PageWidget> {
   }
 
   Rect? _hoverBox;
+  bool _hoverText = false;
 
   EditorState get s => widget.s;
   PageItem get p => widget.page;
@@ -845,6 +957,7 @@ class _PageWidgetState extends State<PageWidget> {
           break;
         }
         final hit = hitTest(s, p, pt, tol);
+        if (hit != null && s.textSel != null) s.textSel = null;
         if (hit != null) {
           if (additive) {
             s.toggleInSelection(p, hit);
@@ -862,8 +975,11 @@ class _PageWidgetState extends State<PageWidget> {
           _beginMove(hit);
           _lock(true);
           s.touch();
+        } else if (!s.editorMode) {
+          // Normal mode: select the PDF's text, as in a reader.
+          _textDown(pt, e.kind);
         } else {
-          // Nothing added here: pick up the PDF's own text line or picture.
+          // Editor mode, nothing added here: pick up the PDF's own text line or picture.
           final l = s.intrinsicRot(p) == 0 ? _lineAt(pt) : null;
           final ir = l == null && s.totalRot(p) == 0 ? _pdfImageAt(pt) : null;
           if (l != null || ir != null) {
@@ -905,6 +1021,17 @@ class _PageWidgetState extends State<PageWidget> {
     }
     final pt = _pt(e.localPosition);
     if ((pt - _down!).distance * s.zoom > 3) _moved = true;
+    if (_textTimer != null && (pt - _down!).distance * s.zoom > 8) {
+      // touch moved before the long-press: it's a scroll, not a selection
+      _textTimer!.cancel();
+      _textTimer = null;
+    }
+    if (_textSelecting) {
+      final q = _posAt(pt, exact: false);
+      final ts = s.textSel;
+      if (q != null && ts != null && ts.page == p.id) setState(() => ts.focus = q);
+      return;
+    }
     if (_drag != null && _orig != null) {
       if (_mode == _Drag.move) {
         if (_moved) _moveGroup(pt);
@@ -931,6 +1058,14 @@ class _PageWidgetState extends State<PageWidget> {
     _down = null;
     _lock(false);
     _guides = const [];
+    _textTimer?.cancel();
+    _textTimer = null;
+    if (_textSelecting) {
+      _textSelecting = false;
+      if (s.textSel?.isEmpty ?? false) s.textSel = null;
+      s.touch();
+      return;
+    }
     if (_drag != null) {
       final a = _drag!, mode = _mode;
       _drag = null;
@@ -1136,7 +1271,7 @@ class _PageWidgetState extends State<PageWidget> {
     final editing = s.tool == Tool.edittext;
     final selecting = s.tool == Tool.select;
     if (editing || selecting) s.ensureLines(p);
-    if (selecting && s.totalRot(p) == 0) s.imageRectsOf(p);
+    if (selecting && s.editorMode && s.totalRot(p) == 0) s.imageRectsOf(p);
     final inline = _inlineEditor(zoom);
     final imgSel = _selImage != null;
     return SizedBox(
@@ -1160,8 +1295,15 @@ class _PageWidgetState extends State<PageWidget> {
                         }
                       : selecting
                           ? (e) {
-                              final b = _down == null ? _hoverBoxAt(_pt(e.localPosition)) : null;
-                              if (b != _hoverBox) setState(() => _hoverBox = b);
+                              final q = _pt(e.localPosition);
+                              final b = _down == null ? _hoverBoxAt(q) : null;
+                              final ht = b == null && !s.editorMode && _posAt(q) != null;
+                              if (b != _hoverBox || ht != _hoverText) {
+                                setState(() {
+                                  _hoverBox = b;
+                                  _hoverText = ht;
+                                });
+                              }
                             }
                           : null,
                   onExit: (_) {
@@ -1176,6 +1318,8 @@ class _PageWidgetState extends State<PageWidget> {
                       ? SystemMouseCursors.text
                       : selecting && _hoverBox != null
                           ? SystemMouseCursors.move
+                          : selecting && _hoverText
+                              ? SystemMouseCursors.text
                       : s.tool == Tool.text
                           ? SystemMouseCursors.text
                           : imgSel && (s.imgMode == 'paint' || s.imgMode == 'erase')
@@ -1196,6 +1340,7 @@ class _PageWidgetState extends State<PageWidget> {
                     child: CustomPaint(
                         painter: OverlayPainter(s, p, zoom, sel, _draft,
                             selIds: sel == null ? const {} : s.selIds,
+                            textSel: s.textSel != null && s.textSel!.page == p.id ? s.textSel!.rects(s.linesOf(p)) : const [],
                             guides: _guides,
                             textLines: editing ? s.linesOf(p).where((l) => !s.coveredByWhiteout(p, l.bounds)).toList() : const [],
                             hover: _hover,

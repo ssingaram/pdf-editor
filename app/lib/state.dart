@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -6,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import 'fonts.dart';
@@ -119,8 +121,21 @@ extension on Annot {
 
 /// A line of existing text on a page (from the PDF's text, or from OCR).
 class TLine {
-  TLine({required this.text, required this.bounds, required this.size, required this.font, this.bold = false, this.italic = false, this.ocr = false});
+  TLine({required this.text, required this.bounds, required this.size, required this.font, this.bold = false, this.italic = false, this.ocr = false, this.boxes, this.row = -1});
   final String text;
+  /// Box of each character of [text] (page points), when known.
+  final List<Rect>? boxes;
+  /// Which extracted line this run came from (runs of one line share a row).
+  final int row;
+
+  /// Character boxes, spread evenly over the line when the exact ones aren't known.
+  List<Rect> get charBoxes {
+    final b = boxes;
+    if (b != null && b.length == text.length) return b;
+    final n = text.length, w = n == 0 ? 0.0 : bounds.width / n;
+    return [for (var i = 0; i < n; i++) Rect.fromLTWH(bounds.left + i * w, bounds.top, w, bounds.height)];
+  }
+
   final Rect bounds; // unrotated page points
   final double size;
   final String font;
@@ -148,10 +163,39 @@ String wordText(sf.TextWord w, double size) {
   return bare(t) == bare(raw) ? t : raw;
 }
 
+/// A box for each character of [t] (the text [wordText] gave for [w]).
+List<Rect> _charBoxes(sf.TextWord w, String t) {
+  final chars = <Rect>[];
+  for (final g in w.glyphs) {
+    final gt = g.text.replaceAll(RegExp(r'\s'), '');
+    final n = gt.length;
+    for (var k = 0; k < n; k++) {
+      chars.add(Rect.fromLTWH(g.bounds.left + g.bounds.width * k / n, w.bounds.top, g.bounds.width / n, w.bounds.height));
+    }
+  }
+  final nonSpace = t.replaceAll(RegExp(r'\s'), '').length;
+  if (chars.length != nonSpace) {
+    final n = t.length, cw = n == 0 ? 0.0 : w.bounds.width / n;
+    return [for (var i = 0; i < n; i++) Rect.fromLTWH(w.bounds.left + i * cw, w.bounds.top, cw, w.bounds.height)];
+  }
+  final out = <Rect>[];
+  var j = 0;
+  for (var i = 0; i < t.length; i++) {
+    if (t[i].trim().isEmpty) {
+      final l = j > 0 ? chars[j - 1].right : w.bounds.left, r = j < chars.length ? chars[j].left : l;
+      out.add(Rect.fromLTRB(l, w.bounds.top, math.max(l, r), w.bounds.bottom));
+    } else {
+      out.add(chars[j++]);
+    }
+  }
+  return out;
+}
+
 /// Editable lines: each extracted line split into runs of words that share a font, size and style.
 List<TLine> buildLines(List<sf.TextLine> ex) {
   final out = <TLine>[];
-  for (final l in ex) {
+  for (var row = 0; row < ex.length; row++) {
+    final l = ex[row];
     // The extractor also splits words at kerning adjustments and reports real
     // spaces as separate words, so a space goes in only where the PDF had one
     // or where the gap between two words is space-sized.
@@ -175,13 +219,22 @@ List<TLine> buildLines(List<sf.TextLine> ex) {
       final f = run.first;
       final b = run.map((w) => w.bounds).reduce((a, c) => a.expandToInclude(c));
       final size = plausibleSize(f.fontSize, b.height);
-      final sb = StringBuffer(wordText(run.first, size));
+      final t0 = wordText(run.first, size);
+      final sb = StringBuffer(t0);
+      final boxes = _charBoxes(run.first, t0);
       for (var i = 1; i < run.length; i++) {
-        if (spaceBefore.contains(run[i]) || run[i].bounds.left - run[i - 1].bounds.right > size * .2) sb.write(' ');
-        sb.write(wordText(run[i], size));
+        if (spaceBefore.contains(run[i]) || run[i].bounds.left - run[i - 1].bounds.right > size * .2) {
+          sb.write(' ');
+          final l = run[i - 1].bounds.right;
+          boxes.add(Rect.fromLTRB(l, b.top, math.max(l, run[i].bounds.left), b.bottom));
+        }
+        final ti = wordText(run[i], size);
+        sb.write(ti);
+        boxes.addAll(_charBoxes(run[i], ti));
       }
       final text = sb.toString();
-      out.add(TLine(text: text, bounds: b, size: size, font: f.fontName, bold: _isBold(f.fontName, f.fontStyle), italic: _isItalic(f.fontName, f.fontStyle)));
+      out.add(TLine(
+          text: text, bounds: b, size: size, font: f.fontName, bold: _isBold(f.fontName, f.fontStyle), italic: _isItalic(f.fontName, f.fontStyle), boxes: boxes, row: row));
     }
 
     for (final w in words.skip(1)) {
@@ -207,6 +260,52 @@ double plausibleSize(double reported, double lineHeight) {
   if (lineHeight <= 0) return reported;
   if (reported > lineHeight * .5 && reported < lineHeight * 1.6) return reported;
   return lineHeight;
+}
+
+/// A position in a page's text: run (index into the page's lines) and character offset.
+typedef TPos = ({int line, int ch});
+
+int comparePos(TPos a, TPos b) => a.line != b.line ? a.line.compareTo(b.line) : a.ch.compareTo(b.ch);
+
+class TextSel {
+  TextSel(this.page, this.anchor, this.focus);
+  final int page; // PageItem id
+  TPos anchor, focus;
+  TPos get start => comparePos(anchor, focus) <= 0 ? anchor : focus;
+  TPos get end => comparePos(anchor, focus) <= 0 ? focus : anchor;
+  bool get isEmpty => comparePos(anchor, focus) == 0;
+
+  /// (line index, from, to) pieces of the selection.
+  List<(int, int, int)> pieces(List<TLine> lines) {
+    final s = start, e = end, out = <(int, int, int)>[];
+    for (var i = s.line; i <= e.line && i < lines.length; i++) {
+      final n = lines[i].text.length;
+      final a = i == s.line ? s.ch.clamp(0, n) : 0, b = i == e.line ? e.ch.clamp(0, n) : n;
+      if (b > a) out.add((i, a, b));
+    }
+    return out;
+  }
+
+  String text(List<TLine> lines) {
+    final b = StringBuffer();
+    int? prevRow;
+    for (final (i, a, z) in pieces(lines)) {
+      final l = lines[i];
+      if (prevRow != null) b.write(l.row >= 0 && l.row == prevRow ? ' ' : '\n');
+      b.write(l.text.substring(a, z));
+      prevRow = l.row;
+    }
+    return b.toString();
+  }
+
+  /// Highlight boxes, one per piece.
+  List<Rect> rects(List<TLine> lines) => [
+        for (final (i, a, z) in pieces(lines))
+          () {
+            final bx = lines[i].charBoxes;
+            return Rect.fromLTRB(bx[a].left, lines[i].bounds.top, bx[z - 1].right, lines[i].bounds.bottom);
+          }()
+      ];
 }
 
 enum FieldKind { text, check, combo, radio }
@@ -508,6 +607,29 @@ class EditorState extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// Normal mode: read, select and copy text, annotate. Editor mode: also change the
+  /// PDF's own text and pictures (pick them up, edit text, edit pictures).
+  bool editorMode = false;
+
+  Future<void> loadMode() async {
+    try {
+      editorMode = (await SharedPreferences.getInstance()).getBool('editorMode') ?? false;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void setEditorMode(bool on) {
+    editorMode = on;
+    textSel = null;
+    if (!on && (tool == Tool.edittext || tool == Tool.imgarea)) tool = Tool.select;
+    if (!on) editingText = null;
+    SharedPreferences.getInstance().then((p) => p.setBool('editorMode', on)).catchError((_) => false);
+    notifyListeners();
+  }
+
+  /// Text of the PDF selected in Normal mode.
+  TextSel? textSel;
 
   /// Extra items selected together with [sel] (same page), for aligning and moving as a group.
   final Set<int> multi = {};

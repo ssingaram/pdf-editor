@@ -65,6 +65,7 @@ void main() {
     }
     s.zoom = 1;
     s.tool = Tool.select;
+    s.editorMode = true;
     s.touch();
     await tester.pump();
     s.imageRectsOf(s.pages.first);

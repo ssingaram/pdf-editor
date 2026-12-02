@@ -46,6 +46,7 @@ class _HomeState extends State<Home> {
     _scroll.addListener(_trackPage);
     openChannel.setMethodCallHandler(_onPlatform);
     AiSettings.load().then((a) => s.ai = a);
+    s.loadMode();
     WidgetsBinding.instance.addPostFrameCallback((_) => _launch());
   }
 
@@ -662,6 +663,10 @@ class _HomeState extends State<Home> {
 
   Future<void> _pickTool(Tool t) async {
     await _endEdit();
+    if ((t == Tool.edittext || t == Tool.imgarea) && !s.editorMode) {
+      s.setEditorMode(true);
+      _toast('Editor mode on: you can now change the PDF’s own text and pictures');
+    }
     if (t == Tool.signature) {
       _signature();
     } else if (t == Tool.image) {
@@ -1188,7 +1193,22 @@ class _HomeState extends State<Home> {
                 label: const Text('Save')),
             IconButton(tooltip: 'Save as…', onPressed: has ? () => _save(saveAs: true) : null, icon: const Icon(Icons.save_as_outlined)),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),
+            Tooltip(
+              message: 'Normal: read, select & copy text, annotate.\nEditor: also change the PDF’s own text and pictures. (Ctrl+M)',
+              child: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: SegmentedButton.styleFrom(visualDensity: VisualDensity.compact, selectedBackgroundColor: accent.withValues(alpha: .14), selectedForegroundColor: accent),
+                segments: const [
+                  ButtonSegment(value: false, icon: Icon(Icons.chrome_reader_mode_outlined, size: 18), label: Text('Normal')),
+                  ButtonSegment(value: true, icon: Icon(Icons.edit_document, size: 18), label: Text('Editor')),
+                ],
+                selected: {s.editorMode},
+                onSelectionChanged: (v) => _setMode(v.first),
+              ),
+            ),
+            const VerticalDivider(width: 18, indent: 12, endIndent: 12),
             for (final (t, icon, tip) in _tools)
+              if (s.editorMode || (t != Tool.edittext && t != Tool.imgarea))
               IconButton(
                 tooltip: tip,
                 isSelected: s.tool == t,
@@ -1419,6 +1439,22 @@ class _HomeState extends State<Home> {
         children.add(Text(hint, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)));
       }
     }
+    // ---- selected PDF text (Normal mode) ----
+    final selText = _selectedText();
+    if (selText != null && a == null) {
+      children
+        ..clear()
+        ..addAll([
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text('${selText.length} characters selected', style: const TextStyle(fontWeight: FontWeight.w600))),
+          TextButton.icon(onPressed: _copySelectedText, icon: const Icon(Icons.copy, size: 18), label: const Text('Copy')),
+          TextButton.icon(onPressed: () => _markSelectedText('highlight'), icon: const Icon(Icons.highlight, size: 18), label: const Text('Highlight')),
+          TextButton.icon(onPressed: () => _markSelectedText('underline'), icon: const Icon(Icons.format_underline, size: 18), label: const Text('Underline')),
+          TextButton.icon(onPressed: () => _markSelectedText('strike'), icon: const Icon(Icons.format_strikethrough, size: 18), label: const Text('Strike out')),
+          TextButton(onPressed: () => setState(() => s.textSel = null), child: const Text('Clear')),
+        ]);
+    }
     // ---- multiple selection and alignment ----
     if (s.hasDoc && (t == Tool.select || a != null) && s.editingText == null) {
       final n = s.selIds.length;
@@ -1465,6 +1501,45 @@ class _HomeState extends State<Home> {
   }
 
   Widget gapW(double w) => SizedBox(width: w);
+
+  Future<void> _setMode(bool editor) async {
+    await _endEdit();
+    s.setEditorMode(editor);
+    _toast(editor ? 'Editor mode: click the PDF’s text or pictures to move or change them' : 'Normal mode: drag across text to select and copy it');
+  }
+
+  String? _selectedText() {
+    final ts = s.textSel;
+    if (ts == null || ts.isEmpty) return null;
+    final p = s.pageById(ts.page);
+    if (p == null) return null;
+    final t = ts.text(s.linesOf(p));
+    return t.isEmpty ? null : t;
+  }
+
+  Future<void> _copySelectedText() async {
+    final t = _selectedText();
+    if (t == null) return;
+    await Clipboard.setData(ClipboardData(text: t));
+    _toast('Copied ${t.length} characters');
+  }
+
+  /// Turn the selected text into highlights (or underline / strike-through marks).
+  void _markSelectedText(String how) {
+    final ts = s.textSel;
+    final p = ts == null ? null : s.pageById(ts.page);
+    if (ts == null || p == null) return;
+    for (final r in ts.rects(s.linesOf(p))) {
+      if (how == 'highlight') {
+        p.annots.add(Annot(id: s.nextId(), type: AType.highlight, a: r.topLeft, b: r.bottomRight, color: s.hlColor));
+      } else {
+        final y = how == 'underline' ? r.bottom - r.height * .06 : r.center.dy + r.height * .08;
+        p.annots.add(Annot(id: s.nextId(), type: AType.line, a: Offset(r.left, y), b: Offset(r.right, y), color: s.color, width: math.max(.8, r.height * .07)));
+      }
+    }
+    s.textSel = null;
+    s.commit();
+  }
 
   /// Line up the selected items with each other (or one item with the page).
   void _align(String how) {
@@ -1979,7 +2054,12 @@ class _HomeState extends State<Home> {
         const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true): s.redo,
         const SingleActivator(LogicalKeyboardKey.delete): () => s.editingText == null ? _deleteSel() : null,
         const SingleActivator(LogicalKeyboardKey.backspace): () => s.editingText == null ? _deleteSel() : null,
+        const SingleActivator(LogicalKeyboardKey.keyC, control: true): _copySelectedText,
+        const SingleActivator(LogicalKeyboardKey.keyC, meta: true): _copySelectedText,
+        const SingleActivator(LogicalKeyboardKey.keyM, control: true): () => _setMode(!s.editorMode),
+        const SingleActivator(LogicalKeyboardKey.keyM, meta: true): () => _setMode(!s.editorMode),
         const SingleActivator(LogicalKeyboardKey.escape): () {
+          s.textSel = null;
           s.multi.clear();
           s.multiMode = false;
           s.setTool(Tool.select);

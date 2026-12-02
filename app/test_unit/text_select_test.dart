@@ -1,0 +1,116 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pdf_editor/home.dart';
+import 'package:pdf_editor/page_view.dart';
+import 'package:pdf_editor/state.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues({});
+  String? clip;
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') clip = (call.arguments as Map)['text'] as String?;
+    return null;
+  });
+
+  Future<(EditorState, Offset)> open(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1;
+    final s = EditorState();
+    await tester.pumpWidget(MaterialApp(home: Home(s: s)));
+    await tester.pump();
+    await tester.runAsync(() => s.openPath('test_unit/fixtures/chrome.pdf'));
+    s.zoom = 1;
+    s.tool = Tool.select;
+    s.touch();
+    await tester.pump();
+    s.linesOf(s.pages.first);
+    s.ensureLines(s.pages.first);
+    await tester.runAsync(() => Future.delayed(const Duration(seconds: 2)));
+    await tester.pump();
+    return (s, tester.getTopLeft(find.byType(PageWidget).first));
+  }
+
+  Future<void> finish(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('Normal mode: drag across text selects it, copy and highlight', (tester) async {
+    final (s, origin) = await open(tester);
+    expect(s.editorMode, isFalse);
+    final lines = s.linesOf(s.pages.first);
+    final l = lines.firstWhere((x) => x.text.contains('Prismark'));
+    print('line "${l.text}" boxes=${l.boxes?.length} len=${l.text.length}');
+    final bx = l.charBoxes;
+    final i = l.text.indexOf('Prismark'), j = l.text.indexOf(' the');
+    final from = Offset(bx[i].left + 1, l.bounds.center.dy), to = Offset(bx[j - 1].right - 1, l.bounds.center.dy);
+    final g = await tester.startGesture(origin + from, kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    await tester.pump();
+    for (var k = 1; k <= 10; k++) {
+      await g.moveTo(origin + Offset.lerp(from, to, k / 10)!);
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pump();
+    final ts = s.textSel!;
+    print('selected "${ts.text(lines)}"');
+    expect(ts.text(lines), 'Prismark: AI Reshapes');
+    expect(s.pages.first.annots, isEmpty, reason: 'Normal mode does not pick up the text');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(clip, 'Prismark: AI Reshapes');
+    await tester.tap(find.text('Highlight'));
+    await tester.pump();
+    expect(s.pages.first.annots.where((a) => a.type == AType.highlight), hasLength(1));
+    await finish(tester);
+  });
+
+  testWidgets('Normal mode: double-click selects a word, across lines copies with a line break', (tester) async {
+    final (s, origin) = await open(tester);
+    final lines = s.linesOf(s.pages.first);
+    final l = lines.firstWhere((x) => x.text.contains('Substrate'));
+    final bx = l.charBoxes;
+    final at = origin + Offset(bx[l.text.indexOf('Substrate') + 3].center.dx, l.bounds.center.dy);
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(at, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(s.textSel!.text(lines), 'Substrate');
+    // shift-click on the next line extends the selection
+    final l2 = lines.firstWhere((x) => x.text.contains('Original'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tapAt(origin + Offset(l2.charBoxes[8].left + .5, l2.bounds.center.dy), kind: PointerDeviceKind.mouse);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    print('extended "${s.textSel!.text(lines)}"');
+    expect(s.textSel!.text(lines), 'Substrate Industry — ABF\nOriginal');
+    await finish(tester);
+  });
+
+  testWidgets('switching to Editor mode picks up text; Edit text tool only in Editor mode', (tester) async {
+    final (s, origin) = await open(tester);
+    expect(find.byTooltip('Edit existing text (E)'), findsNothing);
+    await tester.tap(find.text('Editor'));
+    await tester.pump();
+    expect(s.editorMode, isTrue);
+    expect(find.byTooltip('Edit existing text (E)'), findsOneWidget);
+    final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains('Substrate'));
+    await tester.tapAt(origin + l.bounds.center, kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    expect(s.pages.first.annots.where((a) => a.type == AType.text), hasLength(1));
+    await tester.tap(find.text('Normal'));
+    await tester.pump();
+    expect(s.editorMode, isFalse);
+    await finish(tester);
+  });
+}
