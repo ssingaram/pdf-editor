@@ -372,7 +372,9 @@ class _StartPageState extends State<StartPage> {
     final accent = widget.accent ?? Theme.of(context).colorScheme.primary;
     final q = _q.toLowerCase();
     final list = widget.recents.items.where((r) => q.isEmpty || r.name.toLowerCase().contains(q) || r.folder.toLowerCase().contains(q)).toList();
-    return Center(
+    return Material(
+      type: MaterialType.transparency,
+      child: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 980),
         child: Padding(
@@ -447,6 +449,7 @@ class _StartPageState extends State<StartPage> {
             ),
           ]),
         ),
+      ),
       ),
     );
   }
