@@ -975,9 +975,9 @@ class PdfImageFinder {
           final stack = <_M>[];
           final ops = <dynamic>[];
           final p = _Px(content);
-          final path = <(Offset, Offset)>[];
-          Offset? cur;
-          Offset tr(double x, double y) => Offset(ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]);
+          final path = <(ui.Offset, ui.Offset)>[];
+          ui.Offset? cur;
+          ui.Offset tr(double x, double y) => ui.Offset(ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]);
           double n(int k) {
             final x = ops.length > k ? ops[ops.length - 1 - k] : 0;
             return x is num ? x.toDouble() : 0.0;
@@ -1021,7 +1021,8 @@ class PdfImageFinder {
                 cur = tr(n(1), n(0));
               case 'l' when edges:
                 final q = tr(n(1), n(0));
-                if (cur != null) path.add((cur!, q));
+                final c0 = cur;
+                if (c0 != null) path.add((c0, q));
                 cur = q;
               case 're' when edges:
                 final x = n(3), y = n(2), w = n(1), h = n(0);

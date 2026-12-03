@@ -2075,7 +2075,7 @@ class _HomeState extends State<Home> {
       };
     final whileTyping = <ShortcutActivator>{
       for (final k in bindings.keys)
-        if (k is SingleActivator && (k.control || k.meta) && const {
+        if (k is SingleActivator && (k.control || k.meta) && {
           LogicalKeyboardKey.keyS, LogicalKeyboardKey.keyO, LogicalKeyboardKey.equal, LogicalKeyboardKey.minus,
           LogicalKeyboardKey.numpadAdd, LogicalKeyboardKey.numpadSubtract, LogicalKeyboardKey.digit0, LogicalKeyboardKey.keyM,
         }.contains(k.trigger))
