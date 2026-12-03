@@ -76,6 +76,12 @@ void main() {
       await tester.pump();
     }
     final shell = tester.state(find.byType(PdfEditorApp)) as dynamic;
+    print('TABS ${shell.tabs.length} hasDoc=${shell.tabs[0].hasDoc} title=${shell.tabs[0].title} pending=${shell.tabs[0].pending} recents=${shell.recents.items.length}');
+    for (var i = 0; i < 10 && shell.recents.items.isEmpty; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
+      await tester.pump();
+    }
+    print('TABS2 hasDoc=${shell.tabs[0].hasDoc} recents=${shell.recents.items.length}');
     expect((shell as TabHost).recents.items.map((r) => r.name), contains('img.pdf'));
     await shell.openInNewTab(path: chrome);
     for (var i = 0; i < 6; i++) {
