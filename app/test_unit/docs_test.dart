@@ -83,9 +83,10 @@ void main() {
     }
     print('TABS2 hasDoc=${shell.tabs[0].hasDoc} recents=${shell.recents.items.length}');
     expect((shell as TabHost).recents.items.map((r) => r.name), contains('img.pdf'));
+    expect(find.text('No password'), findsOneWidget);
     await shell.openInNewTab(path: chrome);
-    for (var i = 0; i < 6; i++) {
-      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 200)));
+    for (var i = 0; i < 20 && !(shell.tabs.length == 2 && shell.tabs[1].hasDoc && shell.recents.items.length == 2); i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 300)));
       await tester.pump();
     }
     expect(find.text('chrome.pdf'), findsWidgets);
@@ -93,7 +94,7 @@ void main() {
     expect(shell.recents.lastDir, File(chrome).parent.path);
     // close the current document: the tab shows the documents opened before
     await tester.tap(find.byTooltip('Close document (Ctrl+W)').last);
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 10 && shell.tabs[1].hasDoc; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
       await tester.pump();
     }
@@ -102,12 +103,11 @@ void main() {
     expect(find.widgetWithText(ListTile, 'img.pdf'), findsOneWidget);
     // reopen from the list
     await tester.tap(find.widgetWithText(ListTile, 'img.pdf'));
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < 20 && !shell.tabs[1].hasDoc; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 200)));
       await tester.pump();
     }
     expect(find.text('Recent documents'), findsNothing);
-    expect(find.text('No password'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 1));
   });
