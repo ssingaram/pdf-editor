@@ -88,7 +88,8 @@ if which in ('macos', 'all') and os.path.isdir('macos'):
 
 if which in ('windows', 'all') and os.path.isdir('windows'):
     def title(s):
-        return s.replace('L"pdf_editor"', 'L"PDF Editor"')
+        v = os.environ.get('APP_VERSION', '')
+        return s.replace('L"pdf_editor"', 'L"PDF Editor%s"' % (' ' + v if v else ''))
     edit('windows/runner/main.cpp', title)
     def rc(s):
         s = re.sub(r'VALUE "FileDescription", "[^"]*"', 'VALUE "FileDescription", "PDF Editor"', s)

@@ -41,10 +41,10 @@ jobs:
       - run: flutter create --platforms=android --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python3 ci/patch_platforms.py android
       - run: flutter pub get && dart run flutter_launcher_icons -f icons/android.yaml
-      - run: flutter build apk --release --build-name=$APP_VERSION --build-number=${{ github.run_number }}
-      - run: cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PDF-Editor-Android.apk"
+      - run: flutter build apk --release --build-name=$APP_VERSION --build-number=${{ github.run_number }} --dart-define=APP_VERSION=$APP_VERSION
+      - run: cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PDF-Editor-Android-$APP_VERSION.apk"
       - uses: actions/upload-artifact@v4
-        with: { name: android, path: PDF-Editor-Android.apk }
+        with: { name: android, path: PDF-Editor-Android-*.apk }
 
   windows:
     needs: analyze
@@ -57,14 +57,14 @@ jobs:
       - run: flutter create --platforms=windows --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python ci/patch_platforms.py windows
       - run: flutter pub get; dart run flutter_launcher_icons -f icons/windows.yaml
-      - run: flutter build windows --release --build-name=$env:APP_VERSION --build-number=${{ github.run_number }}
+      - run: flutter build windows --release --build-name=$env:APP_VERSION --build-number=${{ github.run_number }} --dart-define=APP_VERSION=$APP_VERSION
       - name: Installer and portable zip
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           & $iscc installer\pdf_editor.iss
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath ..\dist\PDF-Editor-Windows-portable.zip -Force
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath ..\dist\PDF-Editor-Windows-portable-$env:APP_VERSION.zip -Force
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: dist/* }
 
@@ -79,14 +79,14 @@ jobs:
       - run: flutter create --platforms=macos --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python3 ci/patch_platforms.py macos
       - run: flutter pub get && dart run flutter_launcher_icons -f icons/macos.yaml
-      - run: flutter build macos --release --build-name=$APP_VERSION --build-number=${{ github.run_number }}
+      - run: flutter build macos --release --build-name=$APP_VERSION --build-number=${{ github.run_number }} --dart-define=APP_VERSION=$APP_VERSION
       - name: Zip app
         run: |
           cd build/macos/Build/Products/Release
           APP="$(ls -d *.app | head -1)"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "$GITHUB_WORKSPACE/PDF-Editor-macOS.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$GITHUB_WORKSPACE/PDF-Editor-macOS-$APP_VERSION.zip"
       - uses: actions/upload-artifact@v4
-        with: { name: macos, path: PDF-Editor-macOS.zip }
+        with: { name: macos, path: PDF-Editor-macOS-*.zip }
 
   release:
     needs: [android, windows, macos]
@@ -103,6 +103,7 @@ jobs:
           prerelease: true
           files: out/*
           body: |
-            Windows: run PDF-Editor-Setup.exe (SmartScreen: More info > Run anyway), then choose PDF Editor as the default for .pdf in the Settings page it opens.
-            Android: install PDF-Editor-Android.apk (allow installs from your browser/files app), then open any PDF and pick PDF Editor > Always.
+            Version ${{ env.APP_VERSION }} (shown in each app: top-right of the window, and the ⓘ About button).
+            Windows: run PDF-Editor-Setup-${{ env.APP_VERSION }}.exe (SmartScreen: More info > Run anyway), then choose PDF Editor as the default for .pdf in the Settings page it opens.
+            Android: install PDF-Editor-Android-${{ env.APP_VERSION }}.apk (allow installs from your browser/files app), then open any PDF and pick PDF Editor > Always.
             macOS: unzip, move PDF Editor to Applications, right-click > Open the first time; then Get Info on a PDF > Open with > PDF Editor > Change All.

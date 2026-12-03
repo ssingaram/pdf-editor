@@ -153,7 +153,7 @@ class _PdfEditorAppState extends State<PdfEditorApp> implements TabHost {
         );
     final s = tabs[cur];
     return MaterialApp(
-      title: 'PDF Editor',
+      title: 'PDF Editor $appVersion',
       navigatorKey: _nav,
       debugShowCheckedModeBanner: false,
       theme: theme(Brightness.light),

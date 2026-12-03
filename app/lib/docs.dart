@@ -12,6 +12,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'state.dart';
 
+/// The release this build came from (set by the build, e.g. "0.1.39").
+const appVersion = String.fromEnvironment('APP_VERSION', defaultValue: 'dev');
+
+void showAbout(BuildContext context) => showAboutDialog(
+      context: context,
+      applicationName: 'PDF Editor',
+      applicationVersion: 'Version $appVersion',
+      applicationIcon: const Icon(Icons.picture_as_pdf_outlined, size: 40),
+      children: [
+        Text('${kIsWeb ? 'Web' : Platform.operatingSystem[0].toUpperCase() + Platform.operatingSystem.substring(1)} app'),
+        const SizedBox(height: 6),
+        const Text('Releases: github.com/ssingaram/pdf-editor/releases'),
+      ],
+    );
+
 // ---------------------------------------------------------------------------
 // Password protection
 // ---------------------------------------------------------------------------
@@ -317,6 +332,23 @@ class TabStrip extends StatelessWidget {
             ),
           ),
           IconButton(tooltip: 'Open a PDF in a new tab (Ctrl+T)', iconSize: 18, onPressed: onNew, icon: const Icon(Icons.add)),
+          const SizedBox(width: 8),
+          Tooltip(
+            message: 'About PDF Editor',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => showAbout(context),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.info_outline, size: 15, color: cs.onSurfaceVariant),
+                  const SizedBox(width: 4),
+                  Text('v$appVersion', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                ]),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
         ]),
       ),
     );
@@ -383,7 +415,12 @@ class _StartPageState extends State<StartPage> {
             Row(children: [
               Icon(Icons.picture_as_pdf_outlined, size: 40, color: accent),
               const SizedBox(width: 12),
-              Expanded(child: Text('Recent documents', style: Theme.of(context).textTheme.headlineSmall)),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Recent documents', style: Theme.of(context).textTheme.headlineSmall),
+                  Text('PDF Editor · version $appVersion', style: Theme.of(context).textTheme.bodySmall),
+                ]),
+              ),
               FilledButton.icon(style: FilledButton.styleFrom(backgroundColor: accent), onPressed: widget.onPick, icon: const Icon(Icons.folder_open), label: const Text('Open PDF…')),
             ]),
             if (widget.recents.lastDir != null)
