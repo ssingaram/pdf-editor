@@ -284,7 +284,6 @@ class TabStrip extends StatelessWidget {
                     child: InkWell(
                       borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                       onTap: () => onSelect(i),
-                      onTertiaryTapUp: (_) => onClose(i),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minWidth: 120, maxWidth: 220),
                         child: Padding(
