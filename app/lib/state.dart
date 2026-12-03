@@ -192,6 +192,41 @@ List<Rect> _charBoxes(sf.TextWord w, String t) {
   return out;
 }
 
+/// The extractor sometimes breaks one line into pieces (e.g. a single letter
+/// placed separately); join neighbours that clearly belong together.
+List<TLine> _mergeRuns(List<TLine> ls) {
+  final out = <TLine>[];
+  for (final l in ls) {
+    if (out.isNotEmpty) {
+      final p = out.last;
+      final ov = math.min(p.bounds.bottom, l.bounds.bottom) - math.max(p.bounds.top, l.bounds.top);
+      final gap = l.bounds.left - p.bounds.right;
+      if (p.font == l.font &&
+          (p.size - l.size).abs() < .3 &&
+          p.bold == l.bold &&
+          p.italic == l.italic &&
+          ov > math.min(p.bounds.height, l.bounds.height) * .6 &&
+          gap > -p.size * .3 &&
+          gap < p.size * .6) {
+        final space = gap > p.size * .2;
+        out[out.length - 1] = TLine(
+            text: '${p.text}${space ? ' ' : ''}${l.text}',
+            bounds: p.bounds.expandToInclude(l.bounds),
+            size: p.size,
+            font: p.font,
+            bold: p.bold,
+            italic: p.italic,
+            ocr: p.ocr,
+            boxes: [...p.charBoxes, if (space) Rect.fromLTRB(p.bounds.right, p.bounds.top, l.bounds.left, p.bounds.bottom), ...l.charBoxes],
+            row: p.row);
+        continue;
+      }
+    }
+    out.add(l);
+  }
+  return out;
+}
+
 /// Editable lines: each extracted line split into runs of words that share a font, size and style.
 List<TLine> buildLines(List<sf.TextLine> ex) {
   final out = <TLine>[];
@@ -251,7 +286,7 @@ List<TLine> buildLines(List<sf.TextLine> ex) {
     }
     flush();
   }
-  return out;
+  return _mergeRuns(out);
 }
 
 /// Text that sits in different boxes (table cells, framed boxes) is kept apart:

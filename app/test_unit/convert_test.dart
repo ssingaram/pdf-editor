@@ -35,6 +35,7 @@ void main() {
     expect(utf8.decode(out['chrome.txt']!), contains('Original Article By SemiVision Research'));
     expect(part(out['img.docx']!, 'word/_rels/document.xml.rels'), contains('media/image1'));
     expect(utf8.decode(out['img.html']!), contains('data:image/'));
+    expect(utf8.decode(out['img.txt']!), contains('Some text before the picture'));
     out.forEach((k, v) => print('EXPORT_FILE $k ${base64Encode(v)} END'));
   });
 

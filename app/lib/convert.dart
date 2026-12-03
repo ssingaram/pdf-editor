@@ -318,7 +318,11 @@ Future<Uint8List> toDocx(List<PageInfo> pages, String title) async {
         for (var i = 0; i < row.length; i++) {
           if (i > 0) {
             final g = row[i].bounds.left - row[i - 1].bounds.right;
-            para.write(g > row[i].size * 1.2 ? '<w:r><w:tab/></w:r>' : run(row[i], ' '));
+            if (g > row[i].size * 1.2) {
+              para.write('<w:r><w:tab/></w:r>');
+            } else if (g > row[i].size * .15) {
+              para.write(run(row[i], ' '));
+            }
           }
           para.write(run(row[i], row[i].text));
         }
@@ -561,7 +565,7 @@ String rowText(List<TLine> r) {
   final b = StringBuffer(r.first.text);
   for (var i = 1; i < r.length; i++) {
     final g = r[i].bounds.left - r[i - 1].bounds.right;
-    b.write(g > r[i].size * 1.2 ? '\t' : ' ');
+    b.write(g > r[i].size * 1.2 ? '\t' : (g > r[i].size * .15 ? ' ' : ''));
     b.write(r[i].text);
   }
   return b.toString();
