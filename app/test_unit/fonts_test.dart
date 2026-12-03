@@ -32,6 +32,20 @@ void main() {
     expect(lo[0]!.first[0], closeTo(94, 2));
     expect(lo[0]!.first[1], closeTo(54, 2));
   });
+  test('text in different boxes stays apart', () async {
+    final bytes = await File('test_unit/fixtures/table.pdf').readAsBytes();
+    final edges = PdfImageFinder.findEdges(bytes);
+    print('EDGES $edges');
+    final d = sf.PdfDocument(inputBytes: bytes);
+    final raw = buildLines(sf.PdfTextExtractor(d).extractTextLines(startPageIndex: 0, endPageIndex: 0));
+    print('RAW ${raw.map((l) => l.text).toList()}');
+    final split = splitAtBorders(raw, edges[0] ?? const []);
+    print('SPLIT ${split.map((l) => l.text).toList()}');
+    expect(split.map((l) => l.text), containsAll(['Qty 12', 'Price 30', 'Boxed text', 'outside']));
+    // chrome output clips with rectangles but draws no borders
+    expect(PdfImageFinder.findEdges(await File('test_unit/fixtures/chrome.pdf').readAsBytes()).values.expand((e) => e), isEmpty);
+    d.dispose();
+  });
   test('system font names', () {
     final idx = SystemFonts.scan(['/usr/share/fonts']);
     print('SYSFONTS ${idx.length} ${idx.keys.where((k) => k.contains('dejavusans')).take(6).toList()}');

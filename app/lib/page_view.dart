@@ -387,10 +387,10 @@ class OverlayPainter extends CustomPainter {
     final paint = Paint()
       ..color = const Color(0xFFD6342C)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5 / zoom;
-    final rr = r.inflate(3 / zoom);
-    c.drawRect(rr, Paint()..color = const Color(0x221E6FD9)); // selection highlight
-    const dash = 5.0;
+      ..strokeWidth = 1 / zoom;
+    final rr = r.inflate(1 / zoom);
+    c.drawRect(rr, Paint()..color = const Color(0x141E6FD9)); // selection highlight
+    const dash = 3.0;
     for (final (a, b) in [(rr.topLeft, rr.topRight), (rr.topRight, rr.bottomRight), (rr.bottomRight, rr.bottomLeft), (rr.bottomLeft, rr.topLeft)]) {
       final len = (b - a).distance, dir = (b - a) / len;
       for (double t = 0; t < len; t += dash * 2 / zoom) {
@@ -1169,17 +1169,35 @@ class _PageWidgetState extends State<PageWidget> {
   }
 
   /// The text field shown in place of a text annotation while it is being typed into.
-  Widget? _inlineEditor(double zoom) {
+  List<Widget> _inlineEditor(double zoom) {
     final id = s.editingText;
-    if (id == null) return null;
+    if (id == null) return const [];
     Annot? a;
     for (final x in p.annots) {
       if (x.id == id) a = x;
     }
-    if (a == null) return null;
+    if (a == null) return const [];
     final ed = a;
     final turns = s.totalRot(p);
-    return Positioned(
+    return [
+      // round grip just outside the top-left corner: drag to move (handy on touch)
+      Positioned(
+        left: a.a.dx * zoom - 20,
+        top: a.a.dy * zoom - 20,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.move,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanUpdate: (d) => setState(() => ed.a += d.delta / zoom),
+            onPanEnd: (_) => s.touch(),
+            child: const Tooltip(
+              message: 'Drag to move',
+              child: CircleAvatar(radius: 8, backgroundColor: Color(0xFFD6342C), child: Icon(Icons.open_with, size: 11, color: Colors.white)),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
       left: a.a.dx * zoom,
       top: a.a.dy * zoom,
       child: Transform.rotate(
@@ -1198,7 +1216,8 @@ class _PageWidgetState extends State<PageWidget> {
           ),
         ),
       ),
-    );
+    ),
+    ];
   }
 
   List<Widget> _formFields(double zoom) {
@@ -1350,7 +1369,7 @@ class _PageWidgetState extends State<PageWidget> {
                 ),
               ),
               ..._formFields(zoom),
-              if (inline != null) inline,
+              ...inline,
             ]),
           ),
         ),
@@ -1363,7 +1382,7 @@ class _PageWidgetState extends State<PageWidget> {
 class InlineText extends StatefulWidget {
   const InlineText({super.key, required this.annot, required this.style, required this.selectAll, required this.onDone, this.onMove, this.onMoveEnd});
   /// Space around the text field that can be grabbed to move the text.
-  static const margin = 10.0, topMargin = 24.0;
+  static const margin = 3.0, topMargin = 3.0;
   final void Function(Offset delta)? onMove;
   final VoidCallback? onMoveEnd;
   final Annot annot;
@@ -1419,20 +1438,14 @@ class _InlineTextState extends State<InlineText> {
                   f.requestFocus();
                 },
                 onTap: () => f.requestFocus(),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: const Color(0x1AD6342C),
-                    border: Border.all(color: const Color(0x66D6342C), width: 1),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
+                child: const SizedBox.expand(),
               ),
             ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(InlineText.margin, InlineText.topMargin, InlineText.margin, InlineText.margin),
             child: Container(
-              decoration: BoxDecoration(color: const Color(0xF0FFFFFF), border: Border.all(color: const Color(0xFFD6342C), width: 1.2)),
+              decoration: BoxDecoration(border: Border.all(color: const Color(0xFFD6342C), width: .8)),
               child: SizedBox(
                 width: tp.width + 6,
                 child: TextField(
@@ -1446,17 +1459,6 @@ class _InlineTextState extends State<InlineText> {
                   onChanged: (v) => setState(() => widget.annot.text = v),
                 ),
               ),
-            ),
-          ),
-          const Positioned(
-            left: 2,
-            top: 2,
-            child: IgnorePointer(
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                CircleAvatar(radius: 9, backgroundColor: Color(0xFFD6342C), child: Icon(Icons.open_with, size: 12, color: Colors.white)),
-                SizedBox(width: 4),
-                Text('drag to move', style: TextStyle(fontSize: 10, color: Color(0xFFD6342C))),
-              ]),
             ),
           ),
         ]),

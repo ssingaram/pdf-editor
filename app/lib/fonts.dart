@@ -911,7 +911,12 @@ _M _mul(_M m, _M n) => [
 /// Where pictures are drawn on each page of a PDF.
 class PdfImageFinder {
   /// page index -> [left, top, right, bottom] in unrotated page points (top-left origin).
-  static Map<int, List<List<double>>> findAll(Uint8List pdf) {
+  static Map<int, List<List<double>>> findAll(Uint8List pdf) => _scan(pdf, false);
+
+  /// Vertical lines drawn on each page (box and table borders): [x, top, x, bottom].
+  static Map<int, List<List<double>>> findEdges(Uint8List pdf) => _scan(pdf, true);
+
+  static Map<int, List<List<double>>> _scan(Uint8List pdf, bool edges) {
     final out = <int, List<List<double>>>{};
     try {
       final o = PdfFontExtractor._parseObjects(pdf);
@@ -970,6 +975,13 @@ class PdfImageFinder {
           final stack = <_M>[];
           final ops = <dynamic>[];
           final p = _Px(content);
+          final path = <(Offset, Offset)>[];
+          Offset? cur;
+          Offset tr(double x, double y) => Offset(ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]);
+          double n(int k) {
+            final x = ops.length > k ? ops[ops.length - 1 - k] : 0;
+            return x is num ? x.toDouble() : 0.0;
+          }
           void addUnit(_M m) {
             final xs = <double>[], ys = <double>[];
             for (final (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]) {
@@ -1004,7 +1016,31 @@ class PdfImageFinder {
                 final id = content.indexOf(RegExp(r'\sID\s'), p.i);
                 final ei = id < 0 ? -1 : content.indexOf(RegExp(r'\sEI(\s|$)'), id + 4);
                 p.i = ei < 0 ? content.length : ei + 3;
-                addUnit(ctm);
+                if (!edges) addUnit(ctm);
+              case 'm' when edges:
+                cur = tr(n(1), n(0));
+              case 'l' when edges:
+                final q = tr(n(1), n(0));
+                if (cur != null) path.add((cur!, q));
+                cur = q;
+              case 're' when edges:
+                final x = n(3), y = n(2), w = n(1), h = n(0);
+                final c = [tr(x, y), tr(x + w, y), tr(x + w, y + h), tr(x, y + h)];
+                for (var k = 0; k < 4; k++) {
+                  path.add((c[k], c[(k + 1) % 4]));
+                }
+              case 'S' || 's' || 'f' || 'F' || 'f*' || 'B' || 'B*' || 'b' || 'b*' when edges:
+                for (final (a, b) in path) {
+                  if ((a.dx - b.dx).abs() < .6 && (a.dy - b.dy).abs() > 4) {
+                    final x = (a.dx + b.dx) / 2 - left;
+                    rects.add([x, top - math.max(a.dy, b.dy), x, top - math.min(a.dy, b.dy)]);
+                  }
+                }
+                path.clear();
+                cur = null;
+              case 'n' when edges:
+                path.clear();
+                cur = null;
               case 'Do':
                 final nm = ops.isNotEmpty ? ops.last : null;
                 if (nm is _Nm && xo is Map) {
@@ -1014,7 +1050,7 @@ class PdfImageFinder {
                     if (sd is Map) {
                       final sub = sd['Subtype'];
                       if (sub is _Nm && sub.n == 'Image') {
-                        addUnit(ctm);
+                        if (!edges) addUnit(ctm);
                       } else if (sub is _Nm && sub.n == 'Form' && depth < 4) {
                         final fm = res(sd['Matrix']);
                         final m = fm is List && fm.length == 6 ? [for (final x in fm) (res(x) as num).toDouble()] : <double>[1, 0, 0, 1, 0, 0];

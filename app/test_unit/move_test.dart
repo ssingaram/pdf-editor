@@ -180,4 +180,37 @@ void main() {
     await tester.pump();
     expect(b.a.dx, closeTo(100, .01));
   });
+
+  testWidgets('Backspace and Delete edit the text being typed (no Shift needed)', (tester) async {
+    final (s, origin) = await setUpEditor(tester);
+    final a = Annot(id: s.nextId(), type: AType.text, a: const Offset(100, 100), text: 'Hello', size: 20);
+    final other = Annot(id: s.nextId(), type: AType.rect, a: const Offset(300, 300), b: const Offset(350, 350));
+    s.pages.first.annots.addAll([a, other]);
+    s.sel = (page: s.pages.first.id, annot: a.id);
+    s.editingText = a.id;
+    s.touch();
+    await tester.pump();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    print('after backspace "${a.text}"');
+    expect(a.text, 'Hell');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pump();
+    print('after delete "${a.text}"');
+    expect(a.text, 'Hel');
+    expect(s.pages.first.annots, contains(a));
+    expect(s.pages.first.annots, contains(other));
+    // with nothing being typed, Delete removes the selected item
+    await tester.tapAt(origin + const Offset(500, 700));
+    await tester.pump();
+    s.sel = (page: s.pages.first.id, annot: other.id);
+    s.touch();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pump();
+    expect(s.pages.first.annots, isNot(contains(other)));
+  });
 }

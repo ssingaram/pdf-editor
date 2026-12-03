@@ -1502,6 +1502,13 @@ class _HomeState extends State<Home> {
 
   Widget gapW(double w) => SizedBox(width: w);
 
+  /// True while the keyboard focus is in a text field (inline text, form field, dialog).
+  bool _typingInField() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
   Future<void> _setMode(bool editor) async {
     await _endEdit();
     s.setEditorMode(editor);
@@ -2032,8 +2039,9 @@ class _HomeState extends State<Home> {
         ]),
       ),
     ]);
-    return CallbackShortcuts(
-      bindings: {
+    // Keys that also mean something while typing (Backspace, Delete, Ctrl+C, Ctrl+Z,
+    // Esc...) go to the text field when one has focus; only the rest act app-wide.
+    final bindings = <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () => s.hasDoc ? _save() : null,
         const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () => s.hasDoc ? _save() : null,
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): _pickOpen,
@@ -2064,6 +2072,28 @@ class _HomeState extends State<Home> {
           s.multiMode = false;
           s.setTool(Tool.select);
         },
+      };
+    final whileTyping = <ShortcutActivator>{
+      for (final k in bindings.keys)
+        if (k is SingleActivator && (k.control || k.meta) && const {
+          LogicalKeyboardKey.keyS, LogicalKeyboardKey.keyO, LogicalKeyboardKey.equal, LogicalKeyboardKey.minus,
+          LogicalKeyboardKey.numpadAdd, LogicalKeyboardKey.numpadSubtract, LogicalKeyboardKey.digit0, LogicalKeyboardKey.keyM,
+        }.contains(k.trigger))
+          k,
+    };
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, e) {
+        if (e is KeyUpEvent) return KeyEventResult.ignored;
+        final typing = _typingInField();
+        for (final b in bindings.entries) {
+          if (!b.key.accepts(e, HardwareKeyboard.instance)) continue;
+          if (typing && !whileTyping.contains(b.key)) return KeyEventResult.ignored;
+          b.value();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
       },
       child: Focus(
         autofocus: true,

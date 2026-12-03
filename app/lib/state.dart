@@ -253,6 +253,50 @@ List<TLine> buildLines(List<sf.TextLine> ex) {
   return out;
 }
 
+/// Text that sits in different boxes (table cells, framed boxes) is kept apart:
+/// a run is cut wherever a drawn vertical border passes between two characters.
+List<TLine> splitAtBorders(List<TLine> lines, List<List<double>> edges) {
+  if (edges.isEmpty) return lines;
+  final out = <TLine>[];
+  for (final l in lines) {
+    final bx = l.charBoxes, cy = l.bounds.center.dy;
+    final cuts = <int>[];
+    for (var i = 0; i + 1 < bx.length; i++) {
+      final x0 = bx[i].center.dx, x1 = bx[i + 1].center.dx;
+      if (edges.any((e) => e[0] > x0 && e[0] < x1 && e[1] <= cy && e[3] >= cy)) cuts.add(i + 1);
+    }
+    if (cuts.isEmpty) {
+      out.add(l);
+      continue;
+    }
+    var from = 0;
+    for (final to in [...cuts, bx.length]) {
+      var a = from, b = to;
+      while (a < b && l.text[a].trim().isEmpty) {
+        a++;
+      }
+      while (b > a && l.text[b - 1].trim().isEmpty) {
+        b--;
+      }
+      if (b > a) {
+        final pb = bx.sublist(a, b);
+        out.add(TLine(
+            text: l.text.substring(a, b),
+            bounds: Rect.fromLTRB(pb.first.left, l.bounds.top, pb.last.right, l.bounds.bottom),
+            size: l.size,
+            font: l.font,
+            bold: l.bold,
+            italic: l.italic,
+            ocr: l.ocr,
+            boxes: pb,
+            row: l.row));
+      }
+      from = to;
+    }
+  }
+  return out;
+}
+
 /// The reported font size can be wrong when a PDF scales text with its text matrix
 /// (e.g. browser "print to PDF": size 1 font scaled up). The line's height on the page
 /// is reliable, so use it whenever the reported size disagrees with it.
@@ -413,6 +457,7 @@ class EditorState extends ChangeNotifier {
   static String key(PageItem p) => '${p.src}:${p.index}';
 
   /// Text lines of a page: the PDF's own text, or the OCR result if it has none.
+  final Map<int, Map<int, List<List<double>>>> _edges = {};
   final Map<int, Map<int, List<Rect>>> _imageRects = {};
   final Set<int> _loadingImageRects = {};
 
@@ -467,7 +512,14 @@ class EditorState extends ChangeNotifier {
       try {
         final d = _sfDocs[p.src] ??= sf.PdfDocument(inputBytes: sources[p.src].bytes);
         final ex = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: p.index, endPageIndex: p.index);
-        lines[k] = buildLines(ex);
+        final edges = _edges[p.src] ??= () {
+          try {
+            return PdfImageFinder.findEdges(sources[p.src].bytes);
+          } catch (_) {
+            return <int, List<List<double>>>{};
+          }
+        }();
+        lines[k] = splitAtBorders(buildLines(ex), edges[p.index] ?? const []);
       } catch (e) {
         debugPrint('text extraction failed: $e');
         lines[k] = const [];
