@@ -14,6 +14,7 @@ import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'docs.dart';
+import 'convert.dart';
 import 'export.dart';
 import 'signatures.dart';
 import 'fonts.dart';
@@ -1140,46 +1141,185 @@ class _HomeState extends State<Home> {
         note: engine == Engine.device && searchable ? 'A searchable text layer will be included when you save. “Edit text” now works on these pages.' : null);
   }
 
+  /// Recognise the text in a dragged area and put it back on the page, where it
+  /// was, as editable text (no pop-up). Real PDF text there is used as is;
+  /// otherwise the area is read with OCR.
   Future<void> _ocrArea(PageItem p, Rect area) async {
     if (p.src < 0) return;
+    if (s.totalRot(p) != 0) return _toast('Turn the page upright to recognise text in it');
     final ai = s.ai;
     final engine = ai.available(ai.engine) ? ai.engine : Engine.device;
-    String text = '';
-    List<OcrLine> lines = const [];
-    await _run('Reading selection…', () async {
-      final (png, k) = await renderPagePng(s, p, longSide: 3000);
-      final r = Rect.fromLTRB(area.left * k, area.top * k, area.right * k, area.bottom * k);
-      final crop = await cropPng(png, r);
-      if (engine == Engine.device) {
-        lines = [for (final l in await deviceOcr(crop)) l.scaled(1 / k, area.topLeft)];
-        text = lines.map((l) => l.text).join('\n');
-      } else {
-        text = await aiOcr(ai, engine, crop, prompts['region']!);
+    s.ensureLines(p);
+    final pdfLines = s.intrinsicRot(p) == 0
+        ? s.linesOf(p).where((l) => !l.ocr && area.inflate(2).contains(l.bounds.center) && !s.coveredByWhiteout(p, l.bounds)).toList()
+        : <TLine>[];
+    var ocrLines = <OcrLine>[];
+    String aiText = '';
+    img.Image? page;
+    double k = 1;
+    await _run('Recognising text…', () async {
+      final (png, kk) = await renderPagePng(s, p, longSide: 3000);
+      k = kk;
+      page = await compute(img.decodePng, png);
+      if (pdfLines.isNotEmpty) return;
+      final crop = await cropPng(png, Rect.fromLTRB(area.left * k, area.top * k, area.right * k, area.bottom * k));
+      if (deviceOcrSupported) {
+        try {
+          ocrLines = [for (final l in await deviceOcr(crop)) if (l.text.trim().isNotEmpty) l.scaled(1 / k, area.topLeft)];
+        } catch (_) {}
       }
+      if (engine != Engine.device) aiText = (await aiOcr(ai, engine, crop, prompts['region']!)).trim();
     });
     if (!mounted) return;
-    final replace = await _showText('Text in the selected area', text, 'txt', note: 'Engine: ${AiSettings.label(engine)}', canReplace: true);
-    if (replace == null) return;
-    // Replace the area with clean, editable text that matches the scan.
-    final heights = lines.map((l) => l.box.height).toList()..sort();
-    final rows = replace.split('\n');
-    var size = heights.isNotEmpty ? heights[heights.length ~/ 2] * .78 : (area.height / (rows.length * 1.3)).clamp(5.0, 40.0);
-    size = double.parse(size.clamp(4.0, 200.0).toStringAsFixed(1));
-    final origin = lines.isNotEmpty ? lines.first.box.topLeft : area.topLeft + const Offset(1, 1);
-    final t = Annot(id: s.nextId(), type: AType.text, a: origin, text: replace, size: size, color: Colors.black, fam: 'sans', font: 'sans');
-    if (lines.isNotEmpty) {
-      final widest = lines.reduce((a, b) => a.box.width > b.box.width ? a : b);
-      try {
-        final w = pdfFont(t).measureString(widest.text).width, n = widest.text.runes.length;
-        if (n > 1) t.lsStd = ((widest.box.width - w) / n).clamp(-size * .3, size * .5);
-      } catch (_) {}
+    final created = <Annot>[];
+    (Color, Color) colors(Rect r) => page == null ? (Colors.white, Colors.black) : colorsIn(page!, Rect.fromLTRB(r.left * k, r.top * k, r.right * k, r.bottom * k));
+    if (pdfLines.isNotEmpty) {
+      for (final l in pdfLines) {
+        final (bg, fg) = colors(l.bounds.inflate(1));
+        final t = await _editExisting(p, l, bg, fg, type: false);
+        if (t != null) created.add(t);
+      }
+    } else {
+      // an AI engine's wording, laid over the positions found on the device when they agree
+      final aiRows = aiText.isEmpty ? <String>[] : aiText.split('\n').map((x) => x.trim()).where((x) => x.isNotEmpty).toList();
+      if (aiRows.isNotEmpty && aiRows.length == ocrLines.length) {
+        ocrLines = [for (var i = 0; i < ocrLines.length; i++) OcrLine(aiRows[i], ocrLines[i].box, ocrLines[i].words)];
+      }
+      if (ocrLines.isEmpty && aiRows.isNotEmpty) {
+        final h = area.height / (aiRows.length * 1.25);
+        ocrLines = [for (var i = 0; i < aiRows.length; i++) OcrLine(aiRows[i], Rect.fromLTWH(area.left + 1, area.top + i * h * 1.25, area.width - 2, h), const [])];
+      }
+      for (final l in ocrLines) {
+        final box = l.box;
+        final (bg, fg) = colors(box.inflate(1));
+        final size = double.parse((box.height * .78).clamp(4.0, 200.0).toStringAsFixed(1));
+        final t = Annot(id: s.nextId(), type: AType.text, a: Offset(box.left, box.top + (box.height - size * 1.2) / 2), text: l.text.trim(), size: size, color: fg, fam: 'sans', font: 'sans');
+        try {
+          final w = pdfFont(t).measureString(t.text).width, n = t.text.runes.length;
+          if (w > 0 && n > 1) {
+            final r = box.width / w;
+            if (r < .8 || r > 1.25) {
+              t.size = double.parse((t.size * r).clamp(box.height * .5, box.height * 1.1).toStringAsFixed(1));
+            }
+            final w2 = pdfFont(t).measureString(t.text).width;
+            if ((box.width / w2 - 1).abs() > .02) t.lsStd = ((box.width - w2) / n).clamp(-t.size * .12, t.size * .5);
+          }
+        } catch (_) {}
+        final wo = Annot(id: s.nextId(), type: AType.whiteout, a: box.topLeft - const Offset(1, 1), b: box.bottomRight + const Offset(1, 1), color: bg);
+        t.link = wo.id;
+        p.annots.addAll([wo, t]);
+        created.add(t);
+      }
     }
-    final wo = Annot(id: s.nextId(), type: AType.whiteout, a: area.topLeft, b: area.bottomRight, color: Colors.white);
-    t.link = wo.id;
-    p.annots.addAll([wo, t]);
-    s.sel = (page: p.id, annot: t.id);
+    if (created.isEmpty) return _toast('No text found in that area');
+    s.multi
+      ..clear()
+      ..addAll(created.map((a) => a.id));
+    s.sel = (page: p.id, annot: created.first.id);
     s.tool = Tool.select;
+    if (!s.editorMode) s.setEditorMode(true);
     s.commit();
+    final text = created.map((a) => a.text).join('\n');
+    await Clipboard.setData(ClipboardData(text: text));
+    _toast('${created.length} line${created.length == 1 ? '' : 's'} recognised — now editable on the page (also copied)');
+  }
+
+  /// Export the document (with your edits) to Word, PowerPoint, Excel, text, HTML or images.
+  Future<void> _export() async {
+    await _endEdit();
+    if (!s.hasDoc) return;
+    var fmt = ExportFormat.word;
+    var scope = 'all';
+    final o = ExportOptions();
+    final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+              builder: (ctx, set) => AlertDialog(
+                icon: const Icon(Icons.ios_share),
+                title: const Text('Export'),
+                content: SizedBox(
+                  width: 460,
+                  child: SingleChildScrollView(
+                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      for (final f in ExportFormat.values)
+                        RadioListTile<ExportFormat>(
+                          dense: true,
+                          value: f,
+                          groupValue: fmt,
+                          onChanged: (v) => set(() => fmt = v!),
+                          secondary: Icon(f.icon),
+                          title: Text(f.label),
+                          subtitle: Text('.${f.ext}'),
+                        ),
+                      const Divider(),
+                      Row(children: [
+                        const Text('Pages: '),
+                        DropdownButton<String>(
+                          value: scope,
+                          items: [
+                            DropdownMenuItem(value: 'all', child: Text('All ${s.pages.length}')),
+                            DropdownMenuItem(value: 'current', child: Text('Current page (${s.currentPage + 1})')),
+                          ],
+                          onChanged: (v) => set(() => scope = v!),
+                        ),
+                      ]),
+                      if (fmt == ExportFormat.powerpoint)
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: o.slidesAsPictures,
+                          onChanged: (v) => set(() => o.slidesAsPictures = v),
+                          title: const Text('Each page as a picture'),
+                          subtitle: const Text('Exact look, not editable. Off: editable text boxes and pictures.'),
+                        ),
+                      if (fmt != ExportFormat.png && fmt != ExportFormat.jpeg && !(fmt == ExportFormat.powerpoint && o.slidesAsPictures) && deviceOcrSupported)
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: o.ocr,
+                          onChanged: (v) => set(() => o.ocr = v ?? true),
+                          title: const Text('Recognise text in scanned pages'),
+                        ),
+                      if (fmt == ExportFormat.png || fmt == ExportFormat.jpeg)
+                        Row(children: [
+                          const Text('Resolution: '),
+                          DropdownButton<double>(
+                            value: o.dpi,
+                            items: const [
+                              DropdownMenuItem(value: 96, child: Text('96 dpi (screen)')),
+                              DropdownMenuItem(value: 150, child: Text('150 dpi')),
+                              DropdownMenuItem(value: 300, child: Text('300 dpi (print)')),
+                            ],
+                            onChanged: (v) => set(() => o.dpi = v!),
+                          ),
+                        ]),
+                    ]),
+                  ),
+                ),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                  FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Export…')),
+                ],
+              ),
+            ));
+    if (ok != true || !mounted) return;
+    final list = scope == 'current' ? [s.pages[s.currentPage.clamp(0, s.pages.length - 1)]] : s.pages;
+    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    Uint8List? out;
+    var ext = fmt.ext;
+    await _run('Exporting to ${fmt.label}…', () async {
+      final pdf = await buildPdf(s, list, flatten: true);
+      final (b, e) = await exportPdf(pdf, fmt, o, base);
+      out = b;
+      ext = e;
+    });
+    if (out == null || !mounted) return;
+    final uri = await FilePicker.saveFile(
+        dialogTitle: 'Export ${fmt.label}', fileName: '$base.$ext', bytes: out!, mimeType: ext == 'zip' ? 'application/zip' : fmt.mime, initialDirectory: _startDir);
+    if (uri == null) return;
+    if (uri.scheme == 'file') {
+      final f = File(uri.toFilePath());
+      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(out!, flush: true);
+    }
+    _toast('Exported ${list.length} page${list.length == 1 ? '' : 's'} to ${fmt.label}');
   }
 
   /// Shows recognised text with Copy / Save (and optionally Replace on page). Returns the text if Replace was chosen.
@@ -1330,6 +1470,7 @@ class _HomeState extends State<Home> {
                 icon: const Icon(Icons.save_outlined),
                 label: const Text('Save')),
             IconButton(tooltip: 'Save as…', onPressed: has ? () => _save(saveAs: true) : null, icon: const Icon(Icons.save_as_outlined)),
+            if (has) IconButton(tooltip: 'Export to Word, PowerPoint, Excel, text, HTML or images…', onPressed: _export, icon: const Icon(Icons.ios_share)),
             if (has) IconButton(tooltip: 'Sign digitally with a Digital ID…', onPressed: _signDigitally, icon: const Icon(Icons.verified_outlined)),
             if (has) _protectionButton(),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),

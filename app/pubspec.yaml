@@ -18,6 +18,7 @@ dependencies:
   http: any
   path_provider: any
   basic_utils: ^5.8.2
+  archive: any
   pointycastle: any
 
 dev_dependencies:
@@ -28,6 +29,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/ooxml/
   fonts:
     - family: GreatVibes
       fonts:
