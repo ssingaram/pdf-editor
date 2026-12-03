@@ -109,7 +109,7 @@ void main() {
     await tester.pump();
     final box = tester.getTopLeft(find.byType(InlineText));
     print('inline at ${box - origin}');
-    final g = await tester.startGesture(box + const Offset(6, 6), kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
+    final g = await tester.startGesture(tester.getCenter(find.byIcon(Icons.open_with)), kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);
     await tester.pump();
     for (var i = 0; i < 10; i++) {
       await g.moveBy(const Offset(4, 2));
