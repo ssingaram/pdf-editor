@@ -82,7 +82,7 @@ void main() {
       await tester.pump();
     }
     print('TABS2 hasDoc=${shell.tabs[0].hasDoc} recents=${shell.recents.items.length}');
-    expect((shell as TabHost).recents.items.map((r) => r.name), contains('img.pdf'));
+    expect(shell.recents.items.map((r) => r.name), contains('img.pdf'));
     expect(find.text('No password'), findsOneWidget);
     await shell.openInNewTab(path: chrome);
     for (var i = 0; i < 20 && !(shell.tabs.length == 2 && shell.tabs[1].hasDoc && shell.recents.items.length == 2); i++) {
