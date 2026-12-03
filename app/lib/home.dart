@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'docs.dart';
 import 'export.dart';
+import 'signatures.dart';
 import 'fonts.dart';
 import 'image_edit.dart';
 import 'ocr.dart';
@@ -709,94 +710,67 @@ class _HomeState extends State<Home> {
           )
       ];
 
-  Future<void> _signature() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getStringList('signatures') ?? [];
-    final strokes = <List<Offset>>[];
-    var keep = true;
-    final result = await showDialog<Object>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-            builder: (ctx, set) => AlertDialog(
-                  title: const Text('Your signature'),
-                  content: SizedBox(
-                    width: 480,
-                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      if (saved.isNotEmpty) ...[
-                        const Text('Saved — tap one to use it'),
-                        const SizedBox(height: 6),
-                        Wrap(spacing: 8, runSpacing: 8, children: [
-                          for (final b in saved)
-                            InkWell(
-                                onTap: () => Navigator.pop(ctx, base64Decode(b)),
-                                child: Container(
-                                    height: 56,
-                                    padding: const EdgeInsets.all(4),
-                                    decoration: BoxDecoration(color: Colors.white, border: Border.all(color: Colors.black26), borderRadius: BorderRadius.circular(8)),
-                                    child: Image.memory(base64Decode(b)))),
-                        ]),
-                        const SizedBox(height: 12),
-                      ],
-                      const Text('Draw with your mouse, finger or pen'),
-                      const SizedBox(height: 6),
-                      Container(
-                        height: 200,
-                        decoration: BoxDecoration(color: Colors.white, border: Border.all(color: Colors.black26), borderRadius: BorderRadius.circular(10)),
-                        child: ClipRect(
-                          child: GestureDetector(
-                            onPanStart: (d) => set(() => strokes.add([d.localPosition])),
-                            onPanUpdate: (d) => set(() => strokes.last.add(d.localPosition)),
-                            child: CustomPaint(painter: _SigPainter(strokes), size: Size.infinite),
-                          ),
-                        ),
-                      ),
-                      Row(children: [
-                        TextButton(onPressed: () => set(strokes.clear), child: const Text('Clear')),
-                        const Spacer(),
-                        Checkbox(value: keep, onChanged: (v) => set(() => keep = v ?? true)),
-                        const Text('Remember on this device'),
-                      ]),
-                    ]),
-                  ),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                    FilledButton(onPressed: () => Navigator.pop(ctx, 'draw'), child: const Text('Use signature')),
-                  ],
-                )));
-    if (result == null) return;
-    Uint8List png;
-    if (result is Uint8List) {
-      png = result;
-    } else {
-      if (strokes.isEmpty) return _toast('Nothing drawn');
-      png = await _strokesToPng(strokes);
-      if (keep) {
-        saved.insert(0, base64Encode(png));
-        await prefs.setStringList('signatures', saved.take(4).toList());
-      }
-    }
-    await _setPendingImage(png, 150);
+  /// Place your saved signature (or initials); the first time, create one.
+  Future<void> _signature({String kind = 'sig', bool choose = false}) async {
+    await _endEdit();
+    SavedSig? sig = choose ? await manageSignaturesDialog(context, accent: accent) : await SignatureStore.preferred(kind);
+    if (!choose && sig == null && mounted) sig = await createSignatureDialog(context, kind: kind, accent: accent);
+    if (sig == null) return;
+    await _setPendingImage(sig.png, sig.kind == 'init' ? 60 : 150);
     s.setTool(Tool.signature);
-    _toast('Tap the page where you want to sign');
+    _toast(sig.kind == 'init' ? 'Click where your initials go' : 'Click where you want to sign');
   }
 
-  Future<Uint8List> _strokesToPng(List<List<Offset>> strokes) async {
-    final all = strokes.expand((e) => e).toList();
-    var r = Rect.fromPoints(all.first, all.first);
-    for (final p in all) {
-      r = r.expandToInclude(Rect.fromPoints(p, p));
+  /// Sign with a Digital ID (certificate) and save a signed copy.
+  Future<void> _signDigitally() async {
+    await _endEdit();
+    if (!s.hasDoc) return;
+    final selA = s.selected;
+    final selP = s.sel == null ? null : s.pageById(s.sel!.page);
+    final canShow = selA != null && selA.type == AType.image && selP != null;
+    final req = await digitalSignDialog(context, hasVisible: canShow, accent: accent);
+    if (req == null) return;
+    final visible = req.visible && canShow;
+    Rect? bounds;
+    Uint8List? png;
+    var pageIndex = 0;
+    if (visible) {
+      if (s.totalRot(selP!) != 0) return _toast('Turn the page upright to place a visible digital signature');
+      bounds = annotBounds(s, selP, selA!);
+      png = s.images[selA.imageKey]?.bytes;
+      pageIndex = s.pages.indexOf(selP);
     }
-    r = r.inflate(6);
-    const k = 3.0;
-    final rec = ui.PictureRecorder();
-    final c = Canvas(rec);
-    c.scale(k);
-    c.translate(-r.left, -r.top);
-    _SigPainter(strokes).paint(c, r.size);
-    final im = await rec.endRecording().toImage((r.width * k).ceil(), (r.height * k).ceil());
-    final bd = await im.toByteData(format: ui.ImageByteFormat.png);
-    return bd!.buffer.asUint8List();
+    Uint8List? bytes;
+    // the picture becomes the signature's own appearance, so leave it out of the page content
+    if (visible) selP!.annots.remove(selA);
+    try {
+      await _run('Signing…', () async {
+        final b = await buildPdf(s, s.pages);
+        bytes = await signPdf(b,
+            pfx: req.id.pfx,
+            password: req.password,
+            pageIndex: pageIndex,
+            bounds: bounds,
+            appearance: png,
+            name: req.id.name,
+            reason: req.reason,
+            location: req.location);
+      });
+    } finally {
+      if (visible) selP!.annots.add(selA!);
+    }
+    if (bytes == null) return;
+    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final uri = await FilePicker.saveFile(dialogTitle: 'Save signed PDF', fileName: '$base-signed.pdf', bytes: bytes!, mimeType: 'application/pdf', initialDirectory: _startDir);
+    if (uri == null) return;
+    if (uri.scheme == 'file') {
+      final f = File(uri.toFilePath());
+      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes!, flush: true);
+    }
+    _toast('Signed by ${req.id.name} and saved. Any later change to that file will show the signature as invalid.');
   }
+
+
 
   Future<void> _setPendingImage(Uint8List bytes, double width) async {
     final codec = await ui.instantiateImageCodec(bytes);
@@ -1356,6 +1330,7 @@ class _HomeState extends State<Home> {
                 icon: const Icon(Icons.save_outlined),
                 label: const Text('Save')),
             IconButton(tooltip: 'Save as…', onPressed: has ? () => _save(saveAs: true) : null, icon: const Icon(Icons.save_as_outlined)),
+            if (has) IconButton(tooltip: 'Sign digitally with a Digital ID…', onPressed: _signDigitally, icon: const Icon(Icons.verified_outlined)),
             if (has) _protectionButton(),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),
             Tooltip(
@@ -1463,6 +1438,7 @@ class _HomeState extends State<Home> {
           btn(Icons.download_outlined, 'Save image as file', () => _saveImage(a)),
           btn(Icons.settings_backup_restore, 'Revert to original', a.origKey != null && a.origKey != a.imageKey ? () => _revertImage(a) : null),
           btn(Icons.delete_outline, 'Delete', _deleteSel),
+          btn(Icons.verified_outlined, 'Sign digitally with this as the visible signature…', _signDigitally),
           gapW(10),
           Text('Drag to move · corners resize · top dot rotates', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ]);
@@ -1582,7 +1558,14 @@ class _HomeState extends State<Home> {
         ]);
       }
       if (a != null) children.add(TextButton.icon(onPressed: _deleteSel, icon: const Icon(Icons.delete_outline), label: const Text('Delete')));
-      if (t == Tool.signature) children.add(TextButton(onPressed: _signature, child: const Text('Change signature')));
+      if (t == Tool.signature) {
+        children.addAll([
+          TextButton.icon(onPressed: () => _signature(kind: 'sig'), icon: const Icon(Icons.draw_outlined, size: 18), label: const Text('Signature')),
+          TextButton.icon(onPressed: () => _signature(kind: 'init'), icon: const Icon(Icons.short_text, size: 18), label: const Text('Initials')),
+          TextButton.icon(onPressed: () => _signature(choose: true), icon: const Icon(Icons.collections_bookmark_outlined, size: 18), label: const Text('My signatures…')),
+          TextButton.icon(onPressed: _signDigitally, icon: const Icon(Icons.verified_outlined, size: 18), label: const Text('Sign digitally…')),
+        ]);
+      }
       if (t == Tool.image) children.add(TextButton(onPressed: _pickImage, child: const Text('Choose another image')));
       final hint = a != null
           ? 'Drag to move'
@@ -2299,34 +2282,6 @@ class _HomeState extends State<Home> {
   }
 }
 
-class _SigPainter extends CustomPainter {
-  _SigPainter(this.strokes);
-  final List<List<Offset>> strokes;
-  @override
-  void paint(Canvas c, Size size) {
-    final p = Paint()
-      ..color = const Color(0xFF0B1A5C)
-      ..strokeWidth = 2.4
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
-    for (final s in strokes) {
-      if (s.length == 1) {
-        c.drawCircle(s.first, 1.2, p..style = PaintingStyle.fill);
-        p.style = PaintingStyle.stroke;
-        continue;
-      }
-      final path = Path()..moveTo(s.first.dx, s.first.dy);
-      for (final q in s.skip(1)) {
-        path.lineTo(q.dx, q.dy);
-      }
-      c.drawPath(path, p);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _SigPainter old) => true;
-}
 
 class _Thumb extends StatefulWidget {
   const _Thumb({required this.s, required this.page});

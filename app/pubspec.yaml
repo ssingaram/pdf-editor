@@ -17,6 +17,8 @@ dependencies:
   google_mlkit_text_recognition: ^1.0.3
   http: any
   path_provider: any
+  basic_utils: ^5.8.2
+  pointycastle: any
 
 dev_dependencies:
   flutter_test:
@@ -26,3 +28,13 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: GreatVibes
+      fonts:
+        - asset: assets/fonts/GreatVibes-Regular.ttf
+    - family: DancingScript
+      fonts:
+        - asset: assets/fonts/DancingScript.ttf
+    - family: Caveat
+      fonts:
+        - asset: assets/fonts/Caveat.ttf
