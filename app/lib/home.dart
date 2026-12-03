@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'docs.dart';
 import 'export.dart';
 import 'fonts.dart';
 import 'image_edit.dart';
@@ -24,8 +25,10 @@ const accent = Color(0xFFD6342C);
 const openChannel = MethodChannel('pdf_editor/open');
 
 class Home extends StatefulWidget {
-  const Home({super.key, required this.s, this.initialPaths = const []});
+  const Home({super.key, required this.s, this.initialPaths = const [], this.host});
   final EditorState s;
+  /// The window's tabs (null when used on its own, e.g. in tests).
+  final TabHost? host;
   final List<String> initialPaths;
   @override
   State<Home> createState() => _HomeState();
@@ -33,7 +36,8 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   EditorState get s => widget.s;
-  final ScrollController _scroll = ScrollController();
+  late final ScrollController _scroll = ScrollController(initialScrollOffset: s.scrollOffset);
+  TabHost? get host => widget.host;
   final GlobalKey<ScaffoldState> _scaffold = GlobalKey<ScaffoldState>();
   bool _sideOpen = true;
   bool _busy = false;
@@ -44,7 +48,9 @@ class _HomeState extends State<Home> {
     super.initState();
     s.addListener(_onState);
     _scroll.addListener(_trackPage);
-    openChannel.setMethodCallHandler(_onPlatform);
+    _scroll.addListener(() => s.scrollOffset = _scroll.offset);
+    s.askPassword = _askPassword;
+    if (host == null) openChannel.setMethodCallHandler(_onPlatform);
     AiSettings.load().then((a) => s.ai = a);
     s.loadMode();
     WidgetsBinding.instance.addPostFrameCallback((_) => _launch());
@@ -56,10 +62,162 @@ class _HomeState extends State<Home> {
     super.dispose();
   }
 
-  void _onState() => setState(() {});
+  void _onState() {
+    setState(() {});
+    if (s.pending != null) WidgetsBinding.instance.addPostFrameCallback((_) => _openPending());
+  }
+
+  bool _openingPending = false;
+
+  /// Open the file the tab was created for.
+  Future<void> _openPending() async {
+    final p = s.pending;
+    if (p == null || _openingPending) return;
+    _openingPending = true;
+    s.pending = null;
+    try {
+      if (p.bytes != null) {
+        await _run('Opening…', () async {
+          await s.openBytes(p.bytes!, p.name ?? 'document.pdf', path: p.path, uri: p.uri);
+          _afterOpen();
+        });
+      } else if (p.path != null) {
+        await _openPath(p.path!);
+      }
+    } finally {
+      _openingPending = false;
+    }
+  }
+
+  Future<String?> _askPassword(String name, bool retry) async {
+    if (!mounted) return null;
+    final c = TextEditingController();
+    var hide = true;
+    setState(() => _busy = false);
+    final r = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => StatefulBuilder(
+              builder: (ctx, set) => AlertDialog(
+                icon: const Icon(Icons.lock_outline),
+                title: const Text('Password-protected PDF'),
+                content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('“$name” needs a password to open.'),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: c,
+                    autofocus: true,
+                    obscureText: hide,
+                    onSubmitted: (v) => Navigator.pop(ctx, v),
+                    decoration: InputDecoration(
+                      labelText: 'Password',
+                      border: const OutlineInputBorder(),
+                      errorText: retry ? 'That password isn’t right — try again' : null,
+                      suffixIcon: IconButton(onPressed: () => set(() => hide = !hide), icon: Icon(hide ? Icons.visibility : Icons.visibility_off)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('Once open, you can save a copy without the password.', style: TextStyle(fontSize: 12)),
+                ]),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+                  FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Open')),
+                ],
+              ),
+            ));
+    if (mounted) setState(() => _busy = true);
+    return r;
+  }
+
+  Protection get _protection {
+    for (final x in s.sources) {
+      if (x.protection.encrypted) return x.protection;
+    }
+    return Protection.none;
+  }
+
+  Widget _protectionButton() {
+    final pr = _protection;
+    final on = pr.encrypted;
+    return Tooltip(
+      message: on ? '${pr.label}${pr.method.isEmpty ? '' : ' · ${pr.method}'}\nClick for details or to remove the password' : 'Not password protected',
+      child: TextButton.icon(
+        onPressed: _showProtection,
+        style: TextButton.styleFrom(foregroundColor: on ? Colors.amber.shade900 : Colors.green.shade700, visualDensity: VisualDensity.compact),
+        icon: Icon(on ? Icons.lock_outline : Icons.lock_open_outlined, size: 18),
+        label: Text(on ? 'Protected' : 'No password'),
+      ),
+    );
+  }
+
+  Future<void> _showProtection() async {
+    final pr = _protection;
+    final src = s.sources.firstWhere((x) => x.protection.encrypted, orElse: () => s.sources.first);
+    final go = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              icon: Icon(pr.encrypted ? Icons.lock_outline : Icons.lock_open_outlined, color: pr.encrypted ? Colors.amber.shade900 : Colors.green.shade700),
+              title: Text(pr.encrypted ? 'This PDF is password protected' : 'This PDF is not password protected'),
+              content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (pr.encrypted) ...[
+                  Text(pr.openPassword ? '• Needs a password to open' : '• Opens without a password, but has an owner password'),
+                  if (pr.method.isNotEmpty) Text('• Encryption: ${pr.method}'),
+                  Text(pr.restrictions.isEmpty ? '• No restrictions on printing, copying or changes' : '• Blocks: ${pr.restrictions.join(', ')}'),
+                  const SizedBox(height: 12),
+                  const Text('It’s unlocked here for viewing and editing. “Remove password” saves a copy of the original without any password or restrictions. Saving your edits also writes a PDF without the password.'),
+                ] else
+                  const Text('Anyone can open, print and copy from this file.'),
+              ]),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+                if (pr.encrypted) FilledButton.icon(onPressed: () => Navigator.pop(ctx, 'remove'), icon: const Icon(Icons.lock_open), label: const Text('Remove password…')),
+              ],
+            ));
+    if (go != 'remove') return;
+    final base = src.name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final uri = await FilePicker.saveFile(
+        dialogTitle: 'Save without password', fileName: '$base-unlocked.pdf', bytes: src.bytes, mimeType: 'application/pdf', initialDirectory: _startDir);
+    if (uri == null) return;
+    if (uri.scheme == 'file') {
+      final f = File(uri.toFilePath());
+      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(src.bytes, flush: true);
+    }
+    _toast('Saved a copy without the password');
+  }
+
+  /// Folder the file dialogs start in: where the last file was opened from.
+  String? get _startDir {
+    final d = host?.recents.lastDir;
+    return d != null && !kIsWeb && Directory(d).existsSync() ? d : null;
+  }
+
+  /// Close this tab's document; the tab shows the list of recent documents.
+  Future<void> _closeDoc() async {
+    await _endEdit();
+    if (!await _confirmDiscard()) return;
+    await s.clear();
+    s.title = 'PDF Editor';
+    s.scrollOffset = 0;
+    PageRenderer.clear();
+    s.touch();
+    host?.tabsChanged();
+  }
+
+  Future<void> _openRecent(RecentDoc r) async {
+    if (!await _confirmDiscard()) return;
+    final p = r.openable;
+    if (p == null) return;
+    await _run('Opening…', () async {
+      final bytes = await File(p).readAsBytes();
+      await s.openBytes(bytes, r.name, path: r.path);
+      _afterOpen();
+    });
+  }
 
   // ---------- opening ----------
   Future<void> _launch() async {
+    if (s.pending != null) return _openPending();
+    if (host != null) return;
     final paths = widget.initialPaths.where((p) => p.toLowerCase().endsWith('.pdf')).toList();
     if (paths.isNotEmpty) {
       await _openPath(paths.first);
@@ -102,14 +260,19 @@ class _HomeState extends State<Home> {
       });
 
   void _afterOpen() {
-    PageRenderer.clear();
     _fitWidth();
     if (_scroll.hasClients) _scroll.jumpTo(0);
+    host?.recents.add(s);
+    host?.tabsChanged();
+    final pr = _protection;
+    if (pr.encrypted) {
+      _toast('${pr.label}${pr.method.isEmpty ? '' : ' (${pr.method})'} — unlocked for editing. Use the lock button to save a copy without the password.');
+    }
   }
 
   Future<void> _pickOpen() async {
     if (!await _confirmDiscard()) return;
-    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf']);
+    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf'], initialDirectory: _startDir);
     if (f == null) return;
     await _run('Opening…', () async {
       final bytes = await f.readAsBytes();
@@ -178,8 +341,7 @@ class _HomeState extends State<Home> {
       }
     }
     final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    final uri = await FilePicker.saveFile(
-        dialogTitle: 'Save PDF', fileName: '$base$suffix.pdf', bytes: bytes!, mimeType: 'application/pdf', type: FileType.custom, allowedExtensions: ['pdf']);
+    final uri = await FilePicker.saveFile(dialogTitle: 'Save PDF', fileName: '$base$suffix.pdf', bytes: bytes!, mimeType: 'application/pdf', initialDirectory: _startDir);
     if (uri == null) return;
     if (uri.scheme == 'file') {
       final f = File(uri.toFilePath());
@@ -1185,6 +1347,8 @@ class _HomeState extends State<Home> {
           child: Row(children: [
             IconButton(tooltip: 'Pages panel', icon: const Icon(Icons.view_sidebar_outlined), onPressed: () => _wide ? setState(() => _sideOpen = !_sideOpen) : _scaffold.currentState?.openDrawer()),
             TextButton.icon(onPressed: _pickOpen, icon: const Icon(Icons.folder_open_outlined), label: const Text('Open')),
+            if (host != null) IconButton(tooltip: 'Open in a new tab (Ctrl+T)', onPressed: () => host!.openInNewTab(), icon: const Icon(Icons.tab_outlined)),
+            if (has) IconButton(tooltip: 'Close document (Ctrl+W)', onPressed: _closeDoc, icon: const Icon(Icons.close_fullscreen)),
             const SizedBox(width: 4),
             FilledButton.icon(
                 style: FilledButton.styleFrom(backgroundColor: accent),
@@ -1192,6 +1356,7 @@ class _HomeState extends State<Home> {
                 icon: const Icon(Icons.save_outlined),
                 label: const Text('Save')),
             IconButton(tooltip: 'Save as…', onPressed: has ? () => _save(saveAs: true) : null, icon: const Icon(Icons.save_as_outlined)),
+            if (has) _protectionButton(),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),
             Tooltip(
               message: 'Normal: read, select & copy text, annotate.\nEditor: also change the PDF’s own text and pictures. (Ctrl+M)',
@@ -1920,6 +2085,15 @@ class _HomeState extends State<Home> {
   }
 
   Widget _viewer() {
+    if (!s.hasDoc && host != null) {
+      return StartPage(
+        recents: host!.recents,
+        accent: accent,
+        onPick: _pickOpen,
+        onOpen: _openRecent,
+        onOpenNewTab: (r) => host!.openInNewTab(path: r.openable, name: r.name),
+      );
+    }
     if (!s.hasDoc) {
       return Center(
         child: Padding(
@@ -2065,6 +2239,12 @@ class _HomeState extends State<Home> {
         const SingleActivator(LogicalKeyboardKey.keyC, control: true): _copySelectedText,
         const SingleActivator(LogicalKeyboardKey.keyC, meta: true): _copySelectedText,
         const SingleActivator(LogicalKeyboardKey.keyM, control: true): () => _setMode(!s.editorMode),
+        const SingleActivator(LogicalKeyboardKey.keyT, control: true): () => host?.openInNewTab(),
+        const SingleActivator(LogicalKeyboardKey.keyT, meta: true): () => host?.openInNewTab(),
+        const SingleActivator(LogicalKeyboardKey.keyW, control: true): () => s.hasDoc ? _closeDoc() : host?.closeTab(s),
+        const SingleActivator(LogicalKeyboardKey.keyW, meta: true): () => s.hasDoc ? _closeDoc() : host?.closeTab(s),
+        const SingleActivator(LogicalKeyboardKey.tab, control: true): () => host?.nextTab(1),
+        const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => host?.nextTab(-1),
         const SingleActivator(LogicalKeyboardKey.keyM, meta: true): () => _setMode(!s.editorMode),
         const SingleActivator(LogicalKeyboardKey.escape): () {
           s.textSel = null;
@@ -2078,6 +2258,7 @@ class _HomeState extends State<Home> {
         if (k is SingleActivator && (k.control || k.meta) && {
           LogicalKeyboardKey.keyS, LogicalKeyboardKey.keyO, LogicalKeyboardKey.equal, LogicalKeyboardKey.minus,
           LogicalKeyboardKey.numpadAdd, LogicalKeyboardKey.numpadSubtract, LogicalKeyboardKey.digit0, LogicalKeyboardKey.keyM,
+          LogicalKeyboardKey.keyT, LogicalKeyboardKey.keyW, LogicalKeyboardKey.tab,
         }.contains(k.trigger))
           k,
     };

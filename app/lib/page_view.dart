@@ -17,7 +17,7 @@ class PageRenderer {
   static final List<String> _order = [];
 
   static Future<ui.Image?> render(EditorState s, PageItem p, int pxWidth) {
-    final key = '${p.src}:${p.index}:$pxWidth';
+    final key = '${identityHashCode(s.sources[p.src].doc)}:${p.index}:$pxWidth'; // unique across tabs
     final hit = _cache[key];
     if (hit != null) return Future.value(hit);
     return _pending[key] ??= _doRender(s, p, pxWidth, key);

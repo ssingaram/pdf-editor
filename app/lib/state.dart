@@ -10,6 +10,7 @@ import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import 'docs.dart';
 import 'fonts.dart';
 import 'image_edit.dart';
 import 'ocr.dart';
@@ -368,8 +369,13 @@ class FieldInfo {
 }
 
 class SourceDoc {
-  SourceDoc({required this.name, required this.bytes, required this.doc, this.path, this.uri, this.fields = const []});
+  SourceDoc(
+      {required this.name, required this.bytes, required this.doc, this.path, this.uri, this.fields = const [], Uint8List? original, this.protection = Protection.none})
+      : original = original ?? bytes;
   final String name;
+  /// The file as it was on disk (still encrypted if it was protected); [bytes] is the unlocked copy.
+  final Uint8List original;
+  final Protection protection;
   final String? path; // desktop file path
   final String? uri; // Android content URI
   final Uint8List bytes;
@@ -446,8 +452,15 @@ class EditorState extends ChangeNotifier {
   String? pendingImage; // key into images, placed on next tap (signature / image tool)
   double pendingWidth = 160;
 
-  int _id = 1;
+  static int _id = 1; // shared by all tabs so ids never clash in shared caches
   int nextId() => _id++;
+
+  /// Asked for a password when an opened PDF needs one ([retry]: the last one was wrong).
+  Future<String?> Function(String name, bool retry)? askPassword;
+
+  /// A file waiting to be opened when this tab's view starts.
+  ({String? path, Uint8List? bytes, String? name, String? uri})? pending;
+  double scrollOffset = 0;
 
   final List<Snapshot> _hist = [];
   int _hi = -1;
@@ -766,9 +779,35 @@ class EditorState extends ChangeNotifier {
 
   /// Load a PDF as an additional source and return its index.
   Future<int> addSource(Uint8List bytes, String name, {String? path, String? uri}) async {
-    final doc = await px.PdfDocument.openData(Uint8List.fromList(bytes), sourceName: name);
-    final fields = readFields(bytes);
-    sources.add(SourceDoc(name: name, bytes: bytes, doc: doc, path: path, uri: uri, fields: fields));
+    var tries = 0;
+    var usedPassword = false;
+    final first = await px.PdfDocument.openData(Uint8List.fromList(bytes),
+        sourceName: name,
+        passwordProvider: askPassword == null
+            ? null
+            : () async {
+                final pw = await askPassword!(name, tries++ > 0);
+                if (pw != null) usedPassword = true;
+                return pw;
+              });
+    var doc = first;
+    var data = bytes;
+    var prot = Protection.none;
+    if (first.isEncrypted) {
+      prot = Protection(encrypted: true, openPassword: usedPassword, method: Protection.methodOf(bytes), perms: first.permissions);
+      // Work on an unlocked copy: everything (text, fonts, editing, saving) then just works,
+      // and saving writes a PDF without the password.
+      try {
+        final clean = await first.encodePdf(removeSecurity: true);
+        doc = await px.PdfDocument.openData(clean, sourceName: name);
+        await first.dispose();
+        data = clean;
+      } catch (e) {
+        debugPrint('unlock failed: $e');
+      }
+    }
+    final fields = readFields(data);
+    sources.add(SourceDoc(name: name, bytes: data, doc: doc, path: path, uri: uri, fields: fields, original: bytes, protection: prot));
     return sources.length - 1;
   }
 
