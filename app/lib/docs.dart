@@ -114,8 +114,10 @@ class Recents extends ChangeNotifier {
   Future<void> load() async {
     try {
       final p = await SharedPreferences.getInstance();
-      items = [for (final s in p.getStringList('recents') ?? const <String>[]) RecentDoc.fromJson(jsonDecode(s) as Map<String, dynamic>)];
-      lastDir = p.getString('lastDir');
+      final saved = [for (final s in p.getStringList('recents') ?? const <String>[]) RecentDoc.fromJson(jsonDecode(s) as Map<String, dynamic>)];
+      // a file may already have been opened while this was loading
+      items = [...items, ...saved.where((r) => !items.any((x) => x.path != null && x.path == r.path))];
+      lastDir ??= p.getString('lastDir');
       notifyListeners();
     } catch (e) {
       debugPrint('recents: $e');
