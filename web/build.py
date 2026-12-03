@@ -1,5 +1,7 @@
 import json, base64, os
-t = open('template.html').read()
+import os
+VERSION = os.environ.get('APP_VERSION') or open('VERSION').read().strip()
+t = open('template.html').read().replace('__VER__', VERSION)
 def lib(p): return open(p).read().replace('</script', '<\\/script').replace('�', '\\uFFFD')
 parts = {'/*PDFJS*/': lib('node_modules/pdfjs-dist/build/pdf.min.js'),
          '/*PDFLIB*/': lib('node_modules/pdf-lib/dist/pdf-lib.min.js'),

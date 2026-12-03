@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PDF Editor</title>
+<title>PDF Editor __VER__</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Cpath d=%27M14 4h26l12 12v44H14z%27 fill=%27%23d6342c%27/%3E%3Cpath d=%27M40 4v12h12%27 fill=%27%23f3a49f%27/%3E%3Cpath d=%27M22 30h20M22 38h20M22 46h12%27 stroke=%27%23fff%27 stroke-width=%274%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -26,6 +26,7 @@ button,select,input{font:inherit;color:inherit}
 header,.props{background:var(--bar);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:4px;padding:6px 10px;overflow-x:auto;scrollbar-width:none;flex:none}
 header::-webkit-scrollbar,.props::-webkit-scrollbar{display:none}
 .brand{flex:none;font:600 17px/1 "Inter Tight",Inter,sans-serif;letter-spacing:-.01em;margin:0 8px 0 2px;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.brand .ver{font:500 11px/1 Inter,sans-serif;color:var(--mute);letter-spacing:0;margin-left:-2px}
 .brand i{width:12px;height:16px;background:var(--acc);border-radius:2px;display:inline-block;clip-path:polygon(0 0,70% 0,100% 25%,100% 100%,0 100%)}
 .sep{width:1px;height:26px;background:var(--line);margin:0 6px;flex:none}
 .b{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:40px;height:40px;padding:0 9px;border:0;border-radius:9px;background:none;cursor:pointer;white-space:nowrap;flex:none}
@@ -141,7 +142,7 @@ dialog .f select{width:100%}
 </head>
 <body>
 <header id="bar">
- <div class="brand"><i></i><span>PDF Editor</span></div>
+ <div class="brand" title="PDF Editor web app, version __VER__"><i></i><span>PDF Editor</span><small class="ver">v__VER__</small></div>
  <button class="b" id="bSide" title="Pages panel" aria-label="Pages panel"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM9 4v16"/></svg></button>
  <button class="b" id="bOpen" title="Open PDF (Ctrl+O)"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg><span class="lbl opt">Open</span></button>
  <button class="b pri" id="bSave" title="Save PDF (Ctrl+S)" disabled><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span class="lbl">Save</span></button>
@@ -184,6 +185,7 @@ dialog .f select{width:100%}
    <div class="drop" id="drop">
     <div class="sheet"><span></span><span><b style="top:22px"></b><b style="top:34px"></b><b style="top:46px;right:34px"></b><b style="top:82px"></b><b style="top:94px;right:40px"></b></span><em></em><i></i></div>
     <h1>Open a PDF to start editing</h1>
+    <p class="ver" style="margin:-6px 0 10px;opacity:.7">PDF Editor web · version __VER__</p>
     <p>Drop a file here, or pick one. Everything happens on this device; your files are never uploaded.</p>
     <div class="row">
      <button class="b pri" id="eOpen"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg><span class="lbl">Open PDF</span></button>
