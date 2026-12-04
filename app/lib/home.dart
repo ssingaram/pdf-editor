@@ -697,6 +697,44 @@ class _HomeState extends State<Home> {
     return true;
   }
 
+  /// Background behind text: none (transparent, the default) or a colour.
+  Widget _textBgMenu(Color? cur, Annot? a, void Function(Color?) onPick) {
+    final cover = a?.link == null ? null : s.pageById(s.sel?.page ?? -1)?.annots.where((x) => x.id == a!.link).firstOrNull;
+    const opts = <(String, Color)>[
+      ('White', Colors.white),
+      ('Light yellow', Color(0xFFFFF59D)),
+      ('Light grey', Color(0xFFEEEEEE)),
+      ('Light blue', Color(0xFFDCEBFF)),
+      ('Light green', Color(0xFFDFF5E1)),
+      ('Black', Colors.black),
+    ];
+    Widget chip(Color? c) => Container(
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(color: c ?? Colors.transparent, borderRadius: BorderRadius.circular(4), border: Border.all(color: Colors.black38)),
+          child: c == null ? const Icon(Icons.block, size: 16, color: Colors.black45) : null,
+        );
+    return PopupMenuButton<int>(
+      tooltip: 'Text background: ${cur == null ? 'none (transparent)' : 'colour'}',
+      onSelected: (i) => onPick(i < 0 ? null : (i == 99 ? cover!.color : opts[i].$2)),
+      itemBuilder: (_) => [
+        PopupMenuItem(value: -1, child: Row(children: [chip(null), const SizedBox(width: 10), const Text('None — transparent (default)')])),
+        const PopupMenuDivider(),
+        for (var i = 0; i < opts.length; i++) PopupMenuItem(value: i, child: Row(children: [chip(opts[i].$2), const SizedBox(width: 10), Text(opts[i].$1)])),
+        if (cover != null) PopupMenuItem(value: 99, child: Row(children: [chip(cover.color), const SizedBox(width: 10), const Text('Page colour')])),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.format_color_fill, size: 20),
+          const SizedBox(width: 4),
+          chip(cur),
+          const Icon(Icons.arrow_drop_down, size: 18),
+        ]),
+      ),
+    );
+  }
+
   List<Widget> _swatches(Color cur, void Function(Color) onPick, {List<Color>? colors}) => [
         for (final c in colors ?? const [Color(0xFF17161A), accent, Color(0xFF1F5FD6), Color(0xFF14894A), Colors.white])
           InkWell(
@@ -816,7 +854,7 @@ class _HomeState extends State<Home> {
   // ---------- edit existing text ----------
   /// Turn a line of the PDF into an editable text item (covering the original).
   /// With [type] it opens for typing; otherwise it is just selected (to move it).
-  Future<Annot?> _editExisting(PageItem p, TLine l, Color bg, Color fg, {bool type = true}) async {
+  Future<Annot?> _editExisting(PageItem p, TLine l, Color bg, Color fg, {bool type = true, Uint8List? patch}) async {
     final fam = RegExp(r'courier|mono|consol', caseSensitive: false).hasMatch(l.font)
         ? 'mono'
         : (RegExp(r'times|roman|serif|georgia|garamond|cambria|minion|book|palatino', caseSensitive: false).hasMatch(l.font) &&
@@ -873,6 +911,15 @@ class _HomeState extends State<Home> {
       t.size = double.parse(size.toStringAsFixed(2));
     }
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
+    if (patch != null) {
+      // not a box: the page's own background, so the edited text sits on it transparently
+      try {
+        final fr = await (await ui.instantiateImageCodec(patch)).getNextFrame();
+        final key = 'bg${wo.id}';
+        s.images[key] = ImgData(patch, fr.image);
+        wo.imageKey = key;
+      } catch (_) {}
+    }
     t.link = wo.id;
     p.annots.addAll([wo, t]);
     s.sel = (page: p.id, annot: t.id);
@@ -1642,6 +1689,8 @@ class _HomeState extends State<Home> {
             active: a?.italic ?? s.italic),
         gapW(8),
         ..._swatches(a?.color ?? s.color, (c) => setT((x) => x.color = c, () => s.color = c)).expand((w) => [w, const SizedBox(width: 5)]),
+        gapW(4),
+        _textBgMenu(a == null ? s.textBg : a.bg, a, (c) => setT((x) => x.bg = c, () => s.textBg = c)),
         if (a != null) ...[gapW(8), btn(Icons.delete_outline, 'Delete', _deleteSel)],
         gapW(12),
         if (a != null && a.font == 'doc')

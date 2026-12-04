@@ -213,4 +213,32 @@ void main() {
     await tester.pump();
     expect(s.pages.first.annots, isNot(contains(other)));
   });
+
+  testWidgets('text has no background by default; a chosen one is drawn and kept', (tester) async {
+    final (s, origin) = await setUpEditor(tester);
+    expect(s.textBg, isNull);
+    s.tool = Tool.text;
+    s.touch();
+    await tester.pump();
+    await tester.tapAt(origin + const Offset(200, 200));
+    await tester.pump();
+    final a = s.pages.first.annots.single;
+    expect(a.bg, isNull);
+    // the field being typed into has no fill
+    final box = tester.widgetList<Container>(find.descendant(of: find.byType(InlineText), matching: find.byType(Container)))
+        .map((c) => c.decoration).whereType<BoxDecoration>().first;
+    expect(box.color, Colors.transparent);
+    // pick a background from the menu
+    await tester.tap(find.byTooltip('Text background: none (transparent)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Light yellow').last);
+    await tester.pumpAndSettle();
+    expect(a.bg, const Color(0xFFFFF59D));
+    expect(a.copy().bg, const Color(0xFFFFF59D));
+    await tester.tap(find.byTooltip('Text background: colour'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('None — transparent (default)').last);
+    await tester.pumpAndSettle();
+    expect(a.bg, isNull);
+  });
 }

@@ -90,7 +90,12 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
       case AType.rect:
         g.drawRectangle(pen: sf.PdfPen(_c(a.color), width: a.width), bounds: a.rect);
       case AType.whiteout:
-        g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.color)), bounds: a.rect);
+        final patch = a.imageKey == null ? null : s.images[a.imageKey];
+        if (patch != null) {
+          g.drawImage(sf.PdfBitmap(patch.bytes), a.rect);
+        } else {
+          g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.color)), bounds: a.rect);
+        }
       case AType.highlight:
         g.save();
         g.setTransparency(0.4, mode: sf.PdfBlendMode.multiply);
@@ -113,6 +118,10 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
         g.save();
         g.translateTransform(a.a.dx, a.a.dy);
         if (turns != 0) g.rotateTransform(-90.0 * turns);
+        if (a.bg != null) {
+          final m = (doc ?? pdfFont(a)).measureString(a.text, format: fmt);
+          g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.bg!)), bounds: Rect.fromLTWH(-a.size * .15, -a.size * .05, m.width + a.size * .3, m.height + a.size * .1));
+        }
         g.drawString(a.text, doc ?? pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), bounds: const Rect.fromLTWH(0, 0, 0, 0), format: fmt);
         g.restore();
       case AType.image:

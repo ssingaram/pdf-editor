@@ -29,7 +29,7 @@ class Annot {
       this.color = const Color(0xFFD6342C), this.width = 2, this.text = '', this.size = 14, this.bold = false,
       this.italic = false, this.font = 'sans', this.imageKey, this.w = 0, this.h = 0,
       this.fam = 'sans', this.docFont, this.lsDoc = 0, this.wsDoc = 0, this.lsStd = 0, this.fallback = false, this.link,
-      this.origKey, this.ip, this.opacity = 1, this.angle = 0})
+      this.origKey, this.ip, this.opacity = 1, this.angle = 0, this.bg})
       : pts = pts ?? <Offset>[];
   final int id;
   final AType type;
@@ -56,11 +56,13 @@ class Annot {
   ImgParams? ip;
   double opacity;
   double angle; // free rotation of images, radians, around the centre
+  /// Text: background behind the text box (null = none, transparent).
+  Color? bg;
 
   Annot copy() => Annot(id: id, type: type, a: a, b: b, pts: List.of(pts), color: color, width: width, text: text,
       size: size, bold: bold, italic: italic, font: font, imageKey: imageKey, w: w, h: h,
       fam: fam, docFont: docFont, lsDoc: lsDoc, wsDoc: wsDoc, lsStd: lsStd, fallback: fallback, link: link,
-      origKey: origKey, ip: ip?.copy(), opacity: opacity, angle: angle);
+      origKey: origKey, ip: ip?.copy(), opacity: opacity, angle: angle, bg: bg);
 
   Rect get rect => Rect.fromPoints(a, b);
 
@@ -113,6 +115,7 @@ extension on Annot {
     wsDoc = o.wsDoc;
     lsStd = o.lsStd;
     fallback = o.fallback;
+    bg = o.bg;
     origKey = o.origKey;
     ip = o.ip?.copy();
     opacity = o.opacity;
@@ -711,6 +714,9 @@ class EditorState extends ChangeNotifier {
   /// Normal mode: read, select and copy text, annotate. Editor mode: also change the
   /// PDF's own text and pictures (pick them up, edit text, edit pictures).
   bool editorMode = false;
+
+  /// Background for new text boxes (null = none / transparent, the default).
+  Color? textBg;
 
   Future<void> loadMode() async {
     try {

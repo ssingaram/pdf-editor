@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as imgp;
 import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
 
@@ -160,6 +161,9 @@ Rect annotBounds(EditorState s, PageItem p, Annot a) {
   }
 }
 
+/// The box filled behind text that has a background colour.
+Rect textBgRect(Size text, double size) => Rect.fromLTWH(-size * .15, -size * .05, text.width + size * .3, text.height + size * .1);
+
 Offset _rot(Offset v, double t) => Offset(v.dx * math.cos(t) - v.dy * math.sin(t), v.dx * math.sin(t) + v.dy * math.cos(t));
 
 /// Geometry of an image annotation: page point -> image-local point (centre origin, image axes).
@@ -238,7 +242,13 @@ class OverlayPainter extends CustomPainter {
             ..blendMode = BlendMode.multiply);
           bounds = a.rect;
         case AType.whiteout:
-          canvas.drawRect(a.rect, Paint()..color = a.color);
+          final patch = a.imageKey == null ? null : s.images[a.imageKey]?.image;
+          if (patch != null) {
+            // the page's own background, rebuilt where the original text was
+            paintImage(canvas: canvas, rect: a.rect, image: patch, fit: BoxFit.fill, filterQuality: FilterQuality.medium);
+          } else {
+            canvas.drawRect(a.rect, Paint()..color = a.color);
+          }
           bounds = a.rect;
         case AType.line:
           canvas.drawLine(a.a, a.b, paint);
@@ -258,8 +268,9 @@ class OverlayPainter extends CustomPainter {
           canvas.translate(a.a.dx, a.a.dy);
           if (turns != 0) canvas.rotate(-turns * math.pi / 2);
           final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
+          if (a.bg != null) canvas.drawRect(textBgRect(tp.size, a.size), Paint()..color = a.bg!);
           tp.paint(canvas, Offset.zero);
-          if (selIds.contains(a.id) || a.id == selId) _selBox(canvas, Offset.zero & tp.size);
+          if (selIds.contains(a.id) || a.id == selId) _selBox(canvas, Offset.zero & tp.size, tint: false);
           canvas.restore();
         case AType.image:
           _paintImage(canvas, a, turns);
@@ -383,13 +394,13 @@ class OverlayPainter extends CustomPainter {
     }
   }
 
-  void _selBox(Canvas c, Rect r) {
+  void _selBox(Canvas c, Rect r, {bool tint = true}) {
     final paint = Paint()
       ..color = const Color(0xFFD6342C)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1 / zoom;
     final rr = r.inflate(1 / zoom);
-    c.drawRect(rr, Paint()..color = const Color(0x141E6FD9)); // selection highlight
+    if (tint) c.drawRect(rr, Paint()..color = const Color(0x141E6FD9)); // selection highlight (not behind text)
     const dash = 3.0;
     for (final (a, b) in [(rr.topLeft, rr.topRight), (rr.topRight, rr.bottomRight), (rr.bottomRight, rr.bottomLeft), (rr.bottomLeft, rr.topLeft)]) {
       final len = (b - a).distance, dir = (b - a) / len;
@@ -417,7 +428,7 @@ class PageWidget extends StatefulWidget {
       required this.onImagePlaced});
   final EditorState s;
   final PageItem page;
-  final Future<Annot?> Function(PageItem page, TLine line, Color bg, Color fg, {bool type}) onEditExisting;
+  final Future<Annot?> Function(PageItem page, TLine line, Color bg, Color fg, {bool type, Uint8List? patch}) onEditExisting;
   final Future<void> Function(PageItem page, Rect area) onOcrArea;
   final Future<Annot?> Function(PageItem page, Rect area) onImageArea;
   final Future<void> Function() onEndEdit;
@@ -450,6 +461,55 @@ class _PageWidgetState extends State<PageWidget> {
   TLine? _hover;
 
   /// Background and text colour of an area of the rendered page.
+  /// The page's background where [r] is, rebuilt from the rows just above and
+  /// below it, so hiding the original text leaves no visible box on coloured or
+  /// shaded backgrounds. Null when a flat [bg] colour already matches.
+  Future<Uint8List?> _backgroundPatch(Rect r, Color bg) async {
+    final im = _img;
+    if (im == null) return null;
+    final bd = await _pixels;
+    if (bd == null) return null;
+    final k = im.width / s.baseSize(p).width;
+    final x0 = (r.left * k).floor().clamp(0, im.width - 1), y0 = (r.top * k).floor().clamp(0, im.height - 1);
+    final x1 = (r.right * k).ceil().clamp(x0 + 1, im.width), y1 = (r.bottom * k).ceil().clamp(y0 + 1, im.height);
+    final w = x1 - x0, h = y1 - y0;
+    if (w * h > 4000000) return null;
+    final bgr = (bg.r * 255).round(), bgg = (bg.g * 255).round(), bgb = (bg.b * 255).round();
+    List<int> px(int x, int y) {
+      final v = bd.getUint32((y.clamp(0, im.height - 1) * im.width + x) * 4);
+      return [(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255];
+    }
+
+    int dist(List<int> c) => (c[0] - bgr).abs() + (c[1] - bgg).abs() + (c[2] - bgb).abs();
+    // for each column: the nearest background-like pixel above and below
+    List<int> sample(int x, int from, int step) {
+      for (var i = 0; i < 4; i++) {
+        final c = px(x, from + step * i);
+        if (dist(c) < 90) return c;
+      }
+      return [bgr, bgg, bgb];
+    }
+
+    var spread = 0;
+    final above = <List<int>>[], below = <List<int>>[];
+    for (var x = x0; x < x1; x++) {
+      final a = sample(x, y0 - 2, -1), b = sample(x, y1 + 1, 1);
+      above.add(a);
+      below.add(b);
+      spread = math.max(spread, math.max(dist(a), dist(b)));
+    }
+    if (spread < 14) return null; // flat: a plain colour patch is exact
+    final out = imgp.Image(width: w, height: h);
+    for (var y = 0; y < h; y++) {
+      final t = h == 1 ? 0.0 : y / (h - 1);
+      for (var x = 0; x < w; x++) {
+        final a = above[x], b = below[x];
+        out.setPixelRgb(x, y, (a[0] + (b[0] - a[0]) * t).round(), (a[1] + (b[1] - a[1]) * t).round(), (a[2] + (b[2] - a[2]) * t).round());
+      }
+    }
+    return imgp.encodePng(out, level: 4);
+  }
+
   Future<(Color, Color)> _sampleColors(Rect r) async {
     final img = _img;
     if (img == null) return (Colors.white, Colors.black);
@@ -703,7 +763,7 @@ class _PageWidgetState extends State<PageWidget> {
     try {
       if (l != null) {
         final (bg, fg) = await _sampleColors(l.bounds);
-        a = await widget.onEditExisting(p, l, bg, fg, type: false);
+        a = await widget.onEditExisting(p, l, bg, fg, type: false, patch: await _backgroundPatch(l.bounds.inflate(1), bg));
       } else if (ir != null) {
         a = await widget.onImageArea(p, ir);
       }
@@ -1125,7 +1185,7 @@ class _PageWidgetState extends State<PageWidget> {
         if (l == null) return;
         if (s.intrinsicRot(p) != 0 && !l.ocr) return;
         final (bg, fg) = await _sampleColors(l.bounds);
-        await widget.onEditExisting(p, l, bg, fg);
+        await widget.onEditExisting(p, l, bg, fg, patch: await _backgroundPatch(l.bounds.inflate(1), bg));
       case Tool.text:
         final hit = hitTest(s, p, pt, 6 / s.zoom);
         if (hit != null && hit.type == AType.text) {
@@ -1135,7 +1195,7 @@ class _PageWidgetState extends State<PageWidget> {
         } else {
           final turns = s.totalRot(p);
           final a = Annot(id: s.nextId(), type: AType.text, a: pt - _rot(Offset(0, s.fontSize * .6), -turns * math.pi / 2), text: '', size: s.fontSize,
-              font: s.font, fam: s.font, bold: s.bold, italic: s.italic, color: s.color);
+              font: s.font, fam: s.font, bold: s.bold, italic: s.italic, color: s.color, bg: s.textBg);
           p.annots.add(a);
           s.sel = (page: p.id, annot: a.id);
           s.editingText = a.id;
@@ -1445,7 +1505,7 @@ class _InlineTextState extends State<InlineText> {
           Padding(
             padding: const EdgeInsets.fromLTRB(InlineText.margin, InlineText.topMargin, InlineText.margin, InlineText.margin),
             child: Container(
-              decoration: BoxDecoration(border: Border.all(color: const Color(0xFFD6342C), width: .8)),
+              decoration: BoxDecoration(color: widget.annot.bg ?? Colors.transparent, border: Border.all(color: const Color(0xFFD6342C), width: .8)), // transparent unless a background is chosen
               child: SizedBox(
                 width: tp.width + 6,
                 child: TextField(
