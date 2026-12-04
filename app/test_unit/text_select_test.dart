@@ -121,7 +121,10 @@ void main() {
       final (s, origin) = await open(tester, file);
       s.editorMode = true;
       s.touch();
-      await tester.pump();
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+        await tester.pump();
+      }
       final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains(text));
       await tester.tapAt(origin + l.bounds.center, kind: PointerDeviceKind.mouse);
       for (var i = 0; i < 15; i++) {
