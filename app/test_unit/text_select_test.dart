@@ -16,13 +16,13 @@ void main() {
     return null;
   });
 
-  Future<(EditorState, Offset)> open(WidgetTester tester) async {
+  Future<(EditorState, Offset)> open(WidgetTester tester, [String file = 'chrome.pdf']) async {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     final s = EditorState();
     await tester.pumpWidget(MaterialApp(home: Home(s: s)));
     await tester.pump();
-    await tester.runAsync(() => s.openPath('test_unit/fixtures/chrome.pdf'));
+    await tester.runAsync(() => s.openPath('test_unit/fixtures/$file'));
     s.zoom = 1;
     s.tool = Tool.select;
     s.touch();
@@ -115,4 +115,25 @@ void main() {
     expect(s.editorMode, isFalse);
     await finish(tester);
   });
+
+  for (final (file, text, rebuilt) in [('grad.pdf', 'gradient', true), ('chrome.pdf', 'Substrate', false)]) {
+    testWidgets('picking up text in $file: background ${rebuilt ? 'rebuilt' : 'plain colour'}, text transparent', (tester) async {
+      final (s, origin) = await open(tester, file);
+      s.editorMode = true;
+      s.touch();
+      await tester.pump();
+      final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains(text));
+      await tester.tapAt(origin + l.bounds.center, kind: PointerDeviceKind.mouse);
+      for (var i = 0; i < 15; i++) {
+        await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+        await tester.pump();
+      }
+      final cover = s.pages.first.annots.firstWhere((a) => a.type == AType.whiteout);
+      final t = s.pages.first.annots.firstWhere((a) => a.type == AType.text);
+      print('$file cover=${cover.color} patch=${cover.imageKey}');
+      expect(cover.imageKey != null, rebuilt);
+      expect(t.bg, isNull);
+      await finish(tester);
+    });
+  }
 }
