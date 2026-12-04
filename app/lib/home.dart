@@ -715,13 +715,14 @@ class _HomeState extends State<Home> {
           child: c == null ? const Icon(Icons.block, size: 16, color: Colors.black45) : null,
         );
     return PopupMenuButton<int>(
+      constraints: const BoxConstraints(minWidth: 280),
       tooltip: 'Text background: ${cur == null ? 'none (transparent)' : 'colour'}',
       onSelected: (i) => onPick(i < 0 ? null : (i == 99 ? cover!.color : opts[i].$2)),
       itemBuilder: (_) => [
-        PopupMenuItem(value: -1, child: Row(children: [chip(null), const SizedBox(width: 10), const Text('None — transparent (default)')])),
+        PopupMenuItem(value: -1, child: Row(children: [chip(null), const SizedBox(width: 10), const Flexible(child: Text('None — transparent (default)'))])),
         const PopupMenuDivider(),
-        for (var i = 0; i < opts.length; i++) PopupMenuItem(value: i, child: Row(children: [chip(opts[i].$2), const SizedBox(width: 10), Text(opts[i].$1)])),
-        if (cover != null) PopupMenuItem(value: 99, child: Row(children: [chip(cover.color), const SizedBox(width: 10), const Text('Page colour')])),
+        for (var i = 0; i < opts.length; i++) PopupMenuItem(value: i, child: Row(children: [chip(opts[i].$2), const SizedBox(width: 10), Flexible(child: Text(opts[i].$1))])),
+        if (cover != null) PopupMenuItem(value: 99, child: Row(children: [chip(cover.color), const SizedBox(width: 10), const Flexible(child: Text('Page colour'))])),
       ],
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
