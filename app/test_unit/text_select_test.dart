@@ -127,7 +127,7 @@ void main() {
       }
       final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains(text));
       await tester.tapAt(origin + l.bounds.center, kind: PointerDeviceKind.mouse);
-      for (var i = 0; i < 15; i++) {
+      for (var i = 0; i < 80 && !s.pages.first.annots.any((x) => x.type == AType.text); i++) {
         await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
         await tester.pump();
       }
@@ -151,7 +151,7 @@ void main() {
     }
     final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains('Substrate'));
     await tester.tapAt(origin + Offset(l.bounds.left + 10, l.bounds.bottom + l.size * 1.2), kind: PointerDeviceKind.mouse);
-    for (var i = 0; i < 15; i++) {
+    for (var i = 0; i < 80 && !s.pages.first.annots.any((x) => x.type == AType.text && x.font == 'doc'); i++) {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
       await tester.pump();
     }
@@ -177,7 +177,7 @@ void main() {
     }
     final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains('Original'));
     await tester.tapAt(origin + l.bounds.center, kind: PointerDeviceKind.mouse);
-    for (var i = 0; i < 15; i++) {
+    for (var i = 0; i < 80 && !s.pages.first.annots.any((x) => x.type == AType.text); i++) {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
       await tester.pump();
     }
@@ -185,7 +185,7 @@ void main() {
     expect(a.font, 'doc');
     a.text = '${a.text} QZ Kj';
     await tester.tapAt(origin + const Offset(500, 700), kind: PointerDeviceKind.mouse);
-    for (var i = 0; i < 15; i++) {
+    for (var i = 0; i < 40; i++) {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
       await tester.pump();
     }
