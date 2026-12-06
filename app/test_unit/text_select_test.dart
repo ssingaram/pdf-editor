@@ -157,7 +157,7 @@ void main() {
       await tester.pump();
     }
     final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains('Substrate'));
-    await tester.tapAt(origin + Offset(l.bounds.left + 10, l.bounds.bottom + l.size * 1.2), kind: PointerDeviceKind.mouse);
+    await tester.tapAt(origin + Offset(l.bounds.right + 30, l.bounds.center.dy), kind: PointerDeviceKind.mouse);
     for (var i = 0; i < 80 && !s.pages.first.annots.any((x) => x.type == AType.text && x.font == 'doc'); i++) {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
       await tester.pump();
