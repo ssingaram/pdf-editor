@@ -631,7 +631,7 @@ class EditorState extends ChangeNotifier {
     ];
     for (final n in names) {
       try {
-        final f = await SystemFonts.find(n);
+        final f = await SystemFonts.find(n).timeout(const Duration(seconds: 8), onTimeout: () => null);
         if (f != null && f.family != null && f.pdfFont(10) != null) {
           (docFonts[src] ??= {})['sys:${normFontName(f.name)}'] = f;
           return f;

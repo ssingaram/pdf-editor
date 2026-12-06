@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pdf_editor/fonts.dart';
 import 'package:pdf_editor/home.dart';
 import 'package:pdf_editor/page_view.dart';
 import 'package:pdf_editor/state.dart';
@@ -20,6 +21,12 @@ void main() {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     final s = EditorState();
+    // installed fonts (as the app does at start-up, here outside the test clock)
+    await tester.runAsync(() async {
+      for (final n in ['DejaVuSans', 'DejaVuSans-Bold', 'Helvetica-Bold', 'Helvetica']) {
+        await SystemFonts.find(n);
+      }
+    });
     await tester.pumpWidget(MaterialApp(home: Home(s: s)));
     await tester.pump();
     await tester.runAsync(() => s.openPath('test_unit/fixtures/$file'));

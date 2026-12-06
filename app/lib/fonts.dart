@@ -753,6 +753,12 @@ class SystemFonts {
     return names;
   }
 
+  /// Start listing the installed fonts in the background (the first look-up is then instant).
+  static void prewarm() {
+    if (kIsWeb) return;
+    _index ??= compute(scan, _dirs());
+  }
+
   static Future<DocFont?> find(String pdfFontName) async {
     if (kIsWeb) return null;
     final n = normFontName(pdfFontName);

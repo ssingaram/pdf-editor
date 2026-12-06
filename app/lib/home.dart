@@ -52,6 +52,7 @@ class _HomeState extends State<Home> {
     _scroll.addListener(_trackPage);
     _scroll.addListener(() => s.scrollOffset = _scroll.offset);
     s.askPassword = _askPassword;
+    SystemFonts.prewarm();
     if (host == null) openChannel.setMethodCallHandler(_onPlatform);
     AiSettings.load().then((a) => s.ai = a);
     s.loadMode();
