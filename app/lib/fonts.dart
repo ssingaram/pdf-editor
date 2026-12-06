@@ -24,6 +24,30 @@ class DocFont {
     return true;
   }
 
+  /// Every character, spaces included, has a glyph.
+  bool coversAll(String text) {
+    for (final r in text.runes) {
+      if (r == 0x0A || r == 0x09) continue;
+      if (!codepoints.contains(r)) return false;
+    }
+    return true;
+  }
+
+  /// [text] split into runs this font has (true) and lacks (false).
+  List<(String, bool)> segments(String text) {
+    final out = <(String, bool)>[];
+    for (final r in text.runes) {
+      final ch = String.fromCharCode(r);
+      final own = codepoints.contains(r);
+      if (out.isNotEmpty && out.last.$2 == own) {
+        out[out.length - 1] = ('${out.last.$1}$ch', own);
+      } else {
+        out.add((ch, own));
+      }
+    }
+    return out;
+  }
+
   List<String> missing(String text) {
     final m = <String>{};
     for (final r in text.runes) {

@@ -604,6 +604,44 @@ class EditorState extends ChangeNotifier {
     return best == null ? null : fonts[best];
   }
 
+  /// Match new text to the document's font automatically.
+  bool matchFont = true;
+
+  /// The font to use for text written in a PDF font: the same font installed on
+  /// this device when there is one (it has every character), otherwise the font
+  /// embedded in the PDF (which may lack characters that weren't used).
+  Future<DocFont?> bestFontFor(int src, String fontName, {bool bold = false, bool italic = false}) async {
+    DocFont? emb;
+    try {
+      emb = await docFontFor(src, fontName, bold: bold, italic: italic);
+    } catch (_) {}
+    final base = fontName.replaceFirst(RegExp(r'^[A-Z]{6}\+'), '');
+    final hasB = RegExp(r'bold|black|heavy|semibold|demi', caseSensitive: false).hasMatch(base);
+    final hasI = RegExp(r'italic|oblique', caseSensitive: false).hasMatch(base);
+    final stem = base.split(RegExp(r'[-,]')).first;
+    final style = '${bold ? 'Bold' : ''}${italic ? 'Italic' : ''}';
+    final names = <String>[
+      if ((bold && !hasB) || (italic && !hasI)) ...[
+        '$stem-$style',
+        if (italic) '$stem-${bold ? 'Bold' : ''}Oblique',
+        if (italic && !bold) '$stem-It',
+      ],
+      if (emb != null && !((bold && !hasB) || (italic && !hasI))) emb.name,
+      base,
+    ];
+    for (final n in names) {
+      try {
+        final f = await SystemFonts.find(n);
+        if (f != null && f.family != null && f.pdfFont(10) != null) {
+          (docFonts[src] ??= {})['sys:${normFontName(f.name)}'] = f;
+          return f;
+        }
+      } catch (_) {}
+    }
+    if (emb != null && emb.usable && emb.family != null && emb.pdfFont(10) != null) return emb;
+    return null;
+  }
+
   /// An installed font matching the PDF's font name, registered with the source's
   /// fonts so edited text can use it when the embedded font can't be reused.
   Future<DocFont?> systemFontFor(int src, String fontName) async {

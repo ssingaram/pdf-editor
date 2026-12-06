@@ -111,7 +111,8 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
           g.drawLine(pen, a.pts[i - 1], a.pts[i]);
         }
       case AType.text:
-        final doc = a.font == 'doc' && !a.fallback ? s.docFontByKey(a.docFont)?.pdfFont(a.size) : null;
+        final docF = a.font == 'doc' ? s.docFontByKey(a.docFont) : null;
+        final doc = docF?.pdfFont(a.size);
         final fmt = doc != null
             ? sf.PdfStringFormat(characterSpacing: a.lsDoc, wordSpacing: a.wsDoc, measureTrailingSpaces: true)
             : sf.PdfStringFormat(characterSpacing: a.lsStd, measureTrailingSpaces: true);
@@ -122,7 +123,21 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
           final m = (doc ?? pdfFont(a)).measureString(a.text, format: fmt);
           g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.bg!)), bounds: Rect.fromLTWH(-a.size * .15, -a.size * .05, m.width + a.size * .3, m.height + a.size * .1));
         }
-        g.drawString(a.text, doc ?? pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), bounds: const Rect.fromLTWH(0, 0, 0, 0), format: fmt);
+        if (doc != null && docF != null && !docF.coversAll(a.text)) {
+          // characters the document font lacks are written in the closest standard font
+          final alt = pdfFont(a.copy()..font = a.fam);
+          final altFmt = sf.PdfStringFormat(characterSpacing: a.lsDoc, wordSpacing: a.wsDoc, measureTrailingSpaces: true);
+          final brush = sf.PdfSolidBrush(_c(a.color));
+          var x = 0.0;
+          for (final (t, own) in docF.segments(a.text)) {
+            final f = own ? doc : alt;
+            final ff = own ? fmt : altFmt;
+            g.drawString(t, f, brush: brush, bounds: Rect.fromLTWH(x, own ? 0 : (doc.height - f.height) * .8, 0, 0), format: ff);
+            x += f.measureString(t, format: ff).width;
+          }
+        } else {
+          g.drawString(a.text, doc ?? pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), bounds: const Rect.fromLTWH(0, 0, 0, 0), format: fmt);
+        }
         g.restore();
       case AType.image:
         final im = s.images[a.imageKey];

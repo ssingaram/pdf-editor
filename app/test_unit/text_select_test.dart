@@ -139,4 +139,61 @@ void main() {
       await finish(tester);
     });
   }
+
+  testWidgets('new text takes the document font of the nearest text', (tester) async {
+    final (s, origin) = await open(tester);
+    s.editorMode = true;
+    s.tool = Tool.text;
+    s.touch();
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains('Substrate'));
+    await tester.tapAt(origin + Offset(l.bounds.left + 10, l.bounds.bottom + l.size * 1.2), kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 15; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    final a = s.pages.first.annots.firstWhere((x) => x.type == AType.text);
+    final df = s.docFontByKey(a.docFont);
+    print('NEW TEXT font=${a.font} key=${a.docFont} name=${df?.name} size=${a.size} bold=${a.bold} line=${l.font} ${l.size}');
+    expect(a.font, 'doc');
+    expect(df, isNotNull);
+    expect(df!.name.toLowerCase().replaceAll(RegExp(r'[^a-z]'), ''), contains('dejavusans'));
+    expect(a.size, closeTo(l.size, .5));
+    expect(a.bold, l.bold);
+    await finish(tester);
+  });
+
+  testWidgets('typing letters the embedded font lacks keeps the document font', (tester) async {
+    final (s, origin) = await open(tester);
+    s.editorMode = true;
+    s.tool = Tool.edittext;
+    s.touch();
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    final l = s.linesOf(s.pages.first).firstWhere((x) => x.text.contains('Original'));
+    await tester.tapAt(origin + l.bounds.center, kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 15; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    final a = s.pages.first.annots.firstWhere((x) => x.type == AType.text);
+    expect(a.font, 'doc');
+    a.text = '${a.text} QZ Kj';
+    await tester.tapAt(origin + const Offset(500, 700), kind: PointerDeviceKind.mouse);
+    for (var i = 0; i < 15; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    final df = s.docFontByKey(a.docFont)!;
+    print('AFTER TYPING font=${a.font} name=${df.name} missing=${df.missing(a.text)} fallback=${a.fallback}');
+    expect(a.font, 'doc');
+    expect(a.fallback, isFalse);
+    expect(df.missing(a.text), isEmpty, reason: 'switched to the installed copy of the font');
+    await finish(tester);
+  });
 }

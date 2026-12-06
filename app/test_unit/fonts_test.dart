@@ -46,6 +46,12 @@ void main() {
     expect(PdfImageFinder.findEdges(await File('test_unit/fixtures/chrome.pdf').readAsBytes()).values.expand((e) => e), isEmpty);
     d.dispose();
   });
+  test('font segments', () {
+    final f = DocFont('X', Uint8List(0), {0x41, 0x42});
+    expect(f.segments('AB CA'), [('AB', true), (' C', false), ('A', true)]);
+    expect(f.coversAll('AB'), isTrue);
+    expect(f.coversAll('A B'), isFalse);
+  });
   test('system font names', () {
     final idx = SystemFonts.scan(['/usr/share/fonts']);
     print('SYSFONTS ${idx.length} ${idx.keys.where((k) => k.contains('dejavusans')).take(6).toList()}');

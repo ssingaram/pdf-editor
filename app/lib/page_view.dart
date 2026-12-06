@@ -67,7 +67,7 @@ const _stdFallback = {
 
 TextStyle annotTextStyle(Annot a, double zoom, EditorState s) {
   final fam = a.font == 'doc' ? a.fam : a.font;
-  final df = a.font == 'doc' && !a.fallback ? s.docFontByKey(a.docFont) : null;
+  final df = a.font == 'doc' ? s.docFontByKey(a.docFont) : null;
   if (df != null && df.family != null) {
     return TextStyle(
         fontSize: a.size * zoom,
@@ -425,7 +425,8 @@ class PageWidget extends StatefulWidget {
       required this.onImageArea,
       required this.onEndEdit,
       required this.onBakeStroke,
-      required this.onImagePlaced});
+      required this.onImagePlaced,
+      this.onNewText});
   final EditorState s;
   final PageItem page;
   final Future<Annot?> Function(PageItem page, TLine line, Color bg, Color fg, {bool type, Uint8List? patch}) onEditExisting;
@@ -434,6 +435,8 @@ class PageWidget extends StatefulWidget {
   final Future<void> Function() onEndEdit;
   final Future<void> Function(Annot a, Stroke st) onBakeStroke;
   final void Function(Annot a) onImagePlaced;
+  /// A new text box was started (to match it to the document's font).
+  final Future<void> Function(PageItem page, Annot a)? onNewText;
 
   @override
   State<PageWidget> createState() => _PageWidgetState();
@@ -1199,6 +1202,7 @@ class _PageWidgetState extends State<PageWidget> {
           p.annots.add(a);
           s.sel = (page: p.id, annot: a.id);
           s.editingText = a.id;
+          widget.onNewText?.call(p, a);
           s.selAll = false;
         }
         s.touch();

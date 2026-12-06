@@ -680,14 +680,7 @@ class _HomeState extends State<Home> {
         ..bold = bold
         ..italic = italic
         ..color = color;
-      if (font == 'doc' && docF != null) {
-        final miss = docF.missing(r);
-        final was = edit.fallback;
-        edit.fallback = miss.isNotEmpty || !docF.usable;
-        if (edit.fallback && !was) {
-          _toast('The PDF’s font “${docF.name}” doesn’t contain ${miss.take(8).join(' ')} — this line now uses ${{'serif': 'Times', 'mono': 'Courier'}[edit.fam] ?? 'Helvetica'}, sized to match');
-        }
-      }
+      if (font == 'doc' && docF != null) await _keepDocFont(p, edit);
     } else {
       final a = Annot(id: s.nextId(), type: AType.text, a: at! - Offset(0, size * .6), text: r, size: size, font: font, bold: bold, italic: italic, color: color);
       p.annots.add(a);
@@ -862,21 +855,8 @@ class _HomeState extends State<Home> {
                 !RegExp(r'sans', caseSensitive: false).hasMatch(l.font))
             ? 'serif'
             : 'sans';
-    DocFont? df;
-    if (!l.ocr) {
-      try {
-        df = await s.docFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
-      } catch (_) {}
-      // The embedded font can't always be reused (missing glyphs, unusual font
-      // program). The same font is often installed, so try that next.
-      bool ok(DocFont? f) => f != null && f.covers(l.text) && f.family != null && f.pdfFont(l.size) != null;
-      if (!ok(df)) {
-        try {
-          final sys = await s.systemFontFor(p.src, l.font);
-          if (ok(sys)) df = sys;
-        } catch (_) {}
-      }
-    }
+    // the document's own font: installed copy if there is one, else the embedded one
+    final df = l.ocr ? null : await s.bestFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
     var size = double.parse(l.size.toStringAsFixed(2));
     final text = l.text;
     final n = text.runes.length;
@@ -904,11 +884,11 @@ class _HomeState extends State<Home> {
 
     t.lsStd = fit((sz) => pdfFont(t..size = sz).measureString(text).width);
     t.size = double.parse(size.toStringAsFixed(2));
-    if (df != null && df.covers(text) && df.pdfFont(size) != null) {
+    if (df != null && df.family != null && df.pdfFont(size) != null) {
       t
         ..font = 'doc'
         ..docFont = '${p.src}|${_fontKey(p.src, df)}';
-      t.lsDoc = fit((sz) => df!.pdfFont(sz)?.measureString(text).width ?? 0);
+      t.lsDoc = df.covers(text) ? fit((sz) => df.pdfFont(sz)?.measureString(text).width ?? 0) : 0;
       t.size = double.parse(size.toStringAsFixed(2));
     }
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
@@ -973,21 +953,113 @@ class _HomeState extends State<Home> {
       return;
     }
     _styleChanged.remove(id);
-    if (a.font == 'doc') {
-      final df = s.docFontByKey(a.docFont);
-      if (df != null) {
-        final miss = df.missing(a.text);
-        final was = a.fallback;
-        a.fallback = miss.isNotEmpty || !df.usable;
-        if (a.fallback && !was) {
-          _toast('The PDF’s font “${df.name}” doesn’t contain ${miss.take(8).join(' ')} — this text now uses ${{'serif': 'Times', 'mono': 'Courier'}[a.fam] ?? 'Helvetica'}, sized to match');
-        }
-      }
-    }
+    if (a.font == 'doc') await _keepDocFont(pg, a);
     s.commit();
   }
 
   final Set<int> _styleChanged = {};
+
+  /// Text in a document font stays in that font. When the PDF's embedded copy
+  /// lacks a typed character, switch to the same font installed on this device;
+  /// only characters no copy has are shown in the closest standard font.
+  Future<void> _keepDocFont(PageItem p, Annot a) async {
+    final df = s.docFontByKey(a.docFont);
+    if (df == null) return;
+    a.fallback = !df.usable || df.family == null;
+    final miss = df.missing(a.text);
+    if (miss.isEmpty || p.src < 0) return;
+    final sys = await s.bestFontFor(p.src, df.name, bold: a.bold, italic: a.italic);
+    if (sys != null && !identical(sys, df) && sys.missing(a.text).length < miss.length) {
+      a.docFont = '${p.src}|${_fontKey(p.src, sys)}';
+      a.lsDoc = 0;
+      a.fallback = false;
+      s.touch();
+      return;
+    }
+    if (_warnedMissing.add(a.id)) {
+      _toast('“${df.name}” in this PDF has no ${miss.take(6).join(' ')} — ${miss.length == 1 ? 'it is' : 'they are'} shown in a similar font; the rest stays in the document’s font');
+    }
+  }
+
+  final Set<int> _warnedMissing = {};
+
+  /// Fonts of the current document that text can be written in: (key for Annot.docFont, font).
+  List<(String, DocFont)> _documentFonts(Annot? a) {
+    final pid = s.sel?.page;
+    final p = pid == null ? null : s.pageById(pid);
+    final src = p?.src ?? (s.sources.isEmpty ? -1 : 0);
+    final fonts = s.docFonts[src];
+    if (fonts == null) return const [];
+    final seen = <String>{};
+    final out = <(String, DocFont)>[];
+    // the item's own font first
+    final own = s.docFontByKey(a?.docFont);
+    if (own != null && a?.docFont != null) {
+      out.add((a!.docFont!, own));
+      seen.add(own.name);
+    }
+    for (final e in fonts.entries) {
+      final f = e.value;
+      if (!f.usable || f.family == null || seen.contains(f.name)) continue;
+      seen.add(f.name);
+      out.add(('$src|${e.key}', f));
+    }
+    return out.take(24).toList();
+  }
+
+  /// New text takes the font (and size and style) of the document text nearest to it.
+  Future<void> _matchNewText(PageItem p, Annot a) async {
+    if (!s.matchFont || p.src < 0 || s.intrinsicRot(p) != 0) return;
+    s.ensureLines(p);
+    final lines = s.linesOf(p).where((l) => !l.ocr && l.font.isNotEmpty && !s.coveredByWhiteout(p, l.bounds)).toList();
+    if (lines.isEmpty) return;
+    final at = a.a + Offset(0, a.size * .6);
+    TLine? best;
+    var bestD = double.infinity;
+    for (final l in lines) {
+      final b = l.bounds;
+      final dy = at.dy < b.top ? b.top - at.dy : (at.dy > b.bottom ? at.dy - b.bottom : 0.0);
+      final dx = at.dx < b.left ? b.left - at.dx : (at.dx > b.right ? at.dx - b.right : 0.0);
+      final d = dy + dx * .3;
+      if (d < bestD) {
+        bestD = d;
+        best = l;
+      }
+    }
+    // far from everything: the font used most on the page
+    if (best == null || bestD > best.size * 6) {
+      final weight = <String, int>{};
+      for (final l in lines) {
+        weight[l.font] = (weight[l.font] ?? 0) + l.text.length;
+      }
+      final top = weight.entries.reduce((x, y) => x.value >= y.value ? x : y).key;
+      best = lines.where((l) => l.font == top).reduce((x, y) => x.text.length >= y.text.length ? x : y);
+    }
+    final l = best;
+    final df = await s.bestFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
+    if (!p.annots.contains(a)) return;
+    final oldSize = a.size;
+    a
+      ..size = double.parse((l.size * 2).round().toStringAsFixed(0)) / 2
+      ..bold = l.bold
+      ..italic = l.italic
+      ..fam = RegExp(r'courier|mono|consol', caseSensitive: false).hasMatch(l.font)
+          ? 'mono'
+          : (RegExp(r'times|roman|serif|georgia|garamond|cambria|minion|book|palatino', caseSensitive: false).hasMatch(l.font) &&
+                  !RegExp(r'sans', caseSensitive: false).hasMatch(l.font))
+              ? 'serif'
+              : 'sans';
+    a.a = a.a + Offset(0, (oldSize - a.size) * .6);
+    if (df != null) {
+      a
+        ..font = 'doc'
+        ..docFont = '${p.src}|${_fontKey(p.src, df)}'
+        ..fallback = false;
+    } else {
+      a.font = a.fam;
+    }
+    s.touch();
+  }
 
   String _fontKey(int src, DocFont f) {
     final fonts = s.docFonts[src] ?? const {};
@@ -1653,20 +1725,36 @@ class _HomeState extends State<Home> {
       }
 
       children.addAll([
-        DropdownButton<String>(
-          value: font,
-          underline: const SizedBox(),
-          items: [
-            if (docF != null) DropdownMenuItem(value: 'doc', child: Text('${docF.name} (from PDF)')),
-            const DropdownMenuItem(value: 'sans', child: Text('Helvetica')),
-            const DropdownMenuItem(value: 'serif', child: Text('Times')),
-            const DropdownMenuItem(value: 'mono', child: Text('Courier')),
-          ],
-          onChanged: (v) => setT((x) {
-            if (v != 'doc' && x.font != v) x.lsStd = 0;
-            x.font = v ?? x.font;
-            if (v == 'doc' && docF != null) x.fallback = docF.missing(x.text).isNotEmpty;
-          }, () => s.font = v ?? s.font),
+        Tooltip(
+          message: 'Fonts used in this document come first',
+          child: DropdownButton<String>(
+            value: font == 'doc' && a?.docFont != null ? 'doc|${a!.docFont}' : font,
+            underline: const SizedBox(),
+            items: [
+              for (final (key, f) in _documentFonts(a))
+                DropdownMenuItem(value: 'doc|$key', child: Text('${f.name}  ·  document', overflow: TextOverflow.ellipsis)),
+              const DropdownMenuItem(value: 'sans', child: Text('Helvetica')),
+              const DropdownMenuItem(value: 'serif', child: Text('Times')),
+              const DropdownMenuItem(value: 'mono', child: Text('Courier')),
+            ],
+            onChanged: (v) => setT((x) {
+              if (v == null) return;
+              if (v.startsWith('doc|')) {
+                final key = v.substring(4);
+                if (x.docFont != key) {
+                  x.lsDoc = 0;
+                  x.wsDoc = 0;
+                }
+                x
+                  ..font = 'doc'
+                  ..docFont = key
+                  ..fallback = false;
+              } else {
+                if (x.font != v) x.lsStd = 0;
+                x.font = v;
+              }
+            }, () => s.font = v == null || v.startsWith('doc|') ? s.font : v),
+          ),
         ),
         gapW(8),
         SizedBox(
@@ -1694,9 +1782,15 @@ class _HomeState extends State<Home> {
         _textBgMenu(a == null ? s.textBg : a.bg, a, (c) => setT((x) => x.bg = c, () => s.textBg = c)),
         if (a != null) ...[gapW(8), btn(Icons.delete_outline, 'Delete', _deleteSel)],
         gapW(12),
-        if (a != null && a.font == 'doc')
-          Text(a.fallback ? 'PDF font lacks some characters — width-matched standard font' : 'Using the document’s own font',
-              style: TextStyle(color: a.fallback ? accent : Theme.of(context).colorScheme.onSurfaceVariant))
+        if (a != null && a.font == 'doc' && docF != null)
+          Text('Document font: ${docF.name}', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))
+        else if (a == null && t == Tool.text)
+          FilterChip(
+            label: const Text('Match document font'),
+            tooltip: 'New text takes the font, size and style of the nearest text in the document',
+            selected: s.matchFont,
+            onSelected: (v) => setState(() => s.matchFont = v),
+          )
         else
           Text(s.editingText != null ? 'Typing on the page · click elsewhere or press Esc to finish' : 'Click on the page to type · double-click text to edit it',
               style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
@@ -2328,6 +2422,7 @@ class _HomeState extends State<Home> {
                     onEndEdit: _endEdit,
                     onBakeStroke: _bakeStroke,
                     onImagePlaced: (a) => s.clearImageModes(),
+                    onNewText: _matchNewText,
                     onEditExisting: _editExisting,
                     onOcrArea: _ocrArea,
                     onImageArea: _imageArea,
