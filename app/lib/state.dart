@@ -341,7 +341,10 @@ List<TLine> splitAtBorders(List<TLine> lines, List<List<double>> edges) {
 /// is reliable, so use it whenever the reported size disagrees with it.
 double plausibleSize(double reported, double lineHeight) {
   if (lineHeight <= 0) return reported;
-  if (reported > lineHeight * .5 && reported < lineHeight * 1.6) return reported;
+  // The extractor's line height is the size the text really has on the page
+  // (after any scaling the PDF applies); the reported size can be the unscaled
+  // one, e.g. browser PDFs report 26 for text drawn at 19.5 pt.
+  if (reported > lineHeight * .9 && reported < lineHeight * 1.1) return reported;
   return lineHeight;
 }
 
