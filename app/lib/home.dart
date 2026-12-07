@@ -866,6 +866,8 @@ class _HomeState extends State<Home> {
     // Size and spacing that make the replacement as wide as the original line.
     // Large mismatches mean the size is off, so correct the size (within what the
     // line height allows) and only use letter spacing for the small remainder.
+    // never larger than the original text: a bigger line would push the layout apart
+    final maxSize = size;
     double fit(double Function(double sz) widthAt) {
       var sz = size;
       try {
@@ -873,7 +875,7 @@ class _HomeState extends State<Home> {
         if (w > 0 && n > 3) {
           final r = l.bounds.width / w;
           if (r < .85 || r > 1.15) {
-            sz = (sz * r).clamp(h > 0 ? h * .5 : 1.0, h > 0 ? h * 1.6 : 500.0);
+            sz = math.min(maxSize, (sz * r).clamp(h > 0 ? h * .5 : 1.0, h > 0 ? h * 1.6 : 500.0));
             w = widthAt(sz);
           }
         }
@@ -884,13 +886,13 @@ class _HomeState extends State<Home> {
     }
 
     t.lsStd = fit((sz) => pdfFont(t..size = sz).measureString(text).width);
-    t.size = double.parse(size.toStringAsFixed(2));
+    t.size = (size * 100).floor() / 100;
     if (df != null && df.family != null && df.pdfFont(size) != null) {
       t
         ..font = 'doc'
         ..docFont = '${p.src}|${_fontKey(p.src, df)}';
       t.lsDoc = df.covers(text) ? fit((sz) => df.pdfFont(sz)?.measureString(text).width ?? 0) : 0;
-      t.size = double.parse(size.toStringAsFixed(2));
+      t.size = (size * 100).floor() / 100;
     }
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
     if (patch != null) {
@@ -1041,7 +1043,7 @@ class _HomeState extends State<Home> {
     if (!p.annots.contains(a)) return;
     final oldSize = a.size;
     a
-      ..size = double.parse((l.size * 2).round().toStringAsFixed(0)) / 2
+      ..size = (l.size * 2).floor() / 2 // the nearest text's size, never rounded up
       ..bold = l.bold
       ..italic = l.italic
       ..fam = RegExp(r'courier|mono|consol', caseSensitive: false).hasMatch(l.font)
@@ -1320,7 +1322,8 @@ class _HomeState extends State<Home> {
           if (w > 0 && n > 1) {
             final r = box.width / w;
             if (r < .8 || r > 1.25) {
-              t.size = double.parse((t.size * r).clamp(box.height * .5, box.height * 1.1).toStringAsFixed(1));
+              // only ever smaller than the size the recognised line suggests
+              t.size = double.parse(math.min(size, (t.size * r).clamp(box.height * .5, box.height * 1.1)).toStringAsFixed(1));
             }
             final w2 = pdfFont(t).measureString(t.text).width;
             if ((box.width / w2 - 1).abs() > .02) t.lsStd = ((box.width - w2) / n).clamp(-t.size * .12, t.size * .5);

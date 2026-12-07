@@ -143,6 +143,8 @@ void main() {
       print('$file cover=${cover.color} patch=${cover.imageKey}');
       expect(cover.imageKey != null, rebuilt);
       expect(t.bg, isNull);
+      print('$file size original=${l.size} edited=${t.size}');
+      expect(t.size, lessThanOrEqualTo(l.size), reason: 'edited text is never bigger than the original');
       await finish(tester);
     });
   }
@@ -169,6 +171,7 @@ void main() {
     expect(df, isNotNull);
     expect(df!.name.toLowerCase().replaceAll(RegExp(r'[^a-z]'), ''), contains('dejavusans'));
     expect(a.size, closeTo(l.size, .5));
+    expect(a.size, lessThanOrEqualTo(l.size));
     expect(a.bold, l.bold);
     await finish(tester);
   });
@@ -202,5 +205,31 @@ void main() {
     expect(a.fallback, isFalse);
     expect(df.missing(a.text), isEmpty, reason: 'switched to the installed copy of the font');
     await finish(tester);
+  });
+
+  testWidgets('every line picked up keeps its size or smaller', (tester) async {
+    for (final file in ['chrome.pdf', 'table.pdf', 'img.pdf', 'lo.pdf', 'emb.pdf']) {
+      final (s, origin) = await open(tester, file);
+      s.editorMode = true;
+      s.touch();
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+        await tester.pump();
+      }
+      final lines = s.linesOf(s.pages.first).take(8).toList();
+      for (final l in lines) {
+        final before = s.pages.first.annots.length;
+        await tester.tapAt(origin + l.bounds.center * s.zoom, kind: PointerDeviceKind.mouse);
+        for (var i = 0; i < 60 && s.pages.first.annots.length == before; i++) {
+          await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 50)));
+          await tester.pump();
+        }
+        final t = s.pages.first.annots.lastWhere((x) => x.type == AType.text);
+        print('SIZE $file "${l.text}" ${l.size} -> ${t.size}');
+        expect(t.size, lessThanOrEqualTo(l.size + 1e-9));
+        await tester.pump(const Duration(milliseconds: 600)); // not a double-click
+      }
+      await finish(tester);
+    }
   });
 }
