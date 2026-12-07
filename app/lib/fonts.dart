@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'dart:ui' show Offset, Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -15,6 +16,21 @@ class DocFont {
   final Set<int> codepoints; // characters the (subset) font contains
   String? family; // Flutter font family once loaded
   bool usable = true;
+
+  /// The font itself is a bold face (from its name or its weight).
+  late final bool isBold = RegExp(r'bold|black|heavy|semibold|demibold|extrabold', caseSensitive: false).hasMatch(name) || _weight() >= 600;
+
+  int _weight() {
+    try {
+      final b = ByteData.sublistView(bytes);
+      final n = b.getUint16(4);
+      for (var i = 0; i < n; i++) {
+        final rec = 12 + 16 * i;
+        if (String.fromCharCodes(bytes.sublist(rec, rec + 4)) == 'OS/2') return b.getUint16(b.getUint32(rec + 8) + 4);
+      }
+    } catch (_) {}
+    return 400;
+  }
 
   bool covers(String text) {
     for (final r in text.runes) {
@@ -1108,5 +1124,648 @@ class PdfImageFinder {
       debugPrint('image scan failed: $e');
     }
     return out;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Removing text and pictures from a PDF (redaction)
+// ---------------------------------------------------------------------------
+
+class _CStr {
+  _CStr(this.bytes);
+  final List<int> bytes;
+}
+
+class _CDict {
+  const _CDict();
+}
+
+/// Content-stream tokenizer that keeps string bytes and token positions.
+class _Cx {
+  _Cx(this.s);
+  final String s;
+  int i = 0;
+
+  static bool _delim(int c) => c <= 32 || '()<>[]{}/%'.codeUnits.contains(c);
+
+  void ws() {
+    while (i < s.length) {
+      final c = s.codeUnitAt(i);
+      if (c == 37) {
+        while (i < s.length && s.codeUnitAt(i) != 10 && s.codeUnitAt(i) != 13) {
+          i++;
+        }
+      } else if (c <= 32) {
+        i++;
+      } else {
+        break;
+      }
+    }
+  }
+
+  List<int> _literal() {
+    final out = <int>[];
+    i++; // (
+    var depth = 1;
+    while (i < s.length) {
+      var c = s.codeUnitAt(i++);
+      if (c == 92 && i < s.length) {
+        c = s.codeUnitAt(i++);
+        switch (c) {
+          case 110:
+            out.add(10);
+          case 114:
+            out.add(13);
+          case 116:
+            out.add(9);
+          case 98:
+            out.add(8);
+          case 102:
+            out.add(12);
+          case 13:
+            if (i < s.length && s.codeUnitAt(i) == 10) i++;
+          case 10:
+            break;
+          default:
+            if (c >= 48 && c <= 55) {
+              var v = c - 48;
+              for (var k = 0; k < 2 && i < s.length; k++) {
+                final d = s.codeUnitAt(i);
+                if (d < 48 || d > 55) break;
+                v = v * 8 + d - 48;
+                i++;
+              }
+              out.add(v & 255);
+            } else {
+              out.add(c);
+            }
+        }
+        continue;
+      }
+      if (c == 40) depth++;
+      if (c == 41 && --depth == 0) break;
+      out.add(c);
+    }
+    return out;
+  }
+
+  List<int> _hex() {
+    i++; // <
+    final e = s.indexOf('>', i);
+    final h = s.substring(i, e < 0 ? s.length : e).replaceAll(RegExp(r'\s'), '');
+    i = e < 0 ? s.length : e + 1;
+    final hh = h.length.isOdd ? '${h}0' : h;
+    return [for (var k = 0; k + 1 < hh.length; k += 2) int.tryParse(hh.substring(k, k + 2), radix: 16) ?? 0];
+  }
+
+  /// Next value; null at the end.
+  Object? value() {
+    ws();
+    if (i >= s.length) return null;
+    final c = s.codeUnitAt(i);
+    if (s.startsWith('<<', i)) {
+      var depth = 0;
+      while (i < s.length) {
+        if (s.startsWith('<<', i)) {
+          depth++;
+          i += 2;
+        } else if (s.startsWith('>>', i)) {
+          depth--;
+          i += 2;
+          if (depth == 0) break;
+        } else if (s.codeUnitAt(i) == 40) {
+          _literal();
+        } else {
+          i++;
+        }
+      }
+      return const _CDict();
+    }
+    if (c == 40) return _CStr(_literal());
+    if (c == 60) return _CStr(_hex());
+    if (c == 91) {
+      i++;
+      final l = <Object?>[];
+      while (true) {
+        ws();
+        if (i >= s.length) break;
+        if (s.codeUnitAt(i) == 93) {
+          i++;
+          break;
+        }
+        final st = i;
+        l.add(value());
+        if (i == st) i++;
+      }
+      return l;
+    }
+    if (c == 47) {
+      final st = ++i;
+      while (i < s.length && !_delim(s.codeUnitAt(i))) {
+        i++;
+      }
+      return _Nm(s.substring(st, i));
+    }
+    if (c == 93 || c == 62 || c == 41 || c == 123 || c == 125) {
+      i++;
+      return _Op('');
+    }
+    final st = i;
+    while (i < s.length && !_delim(s.codeUnitAt(i))) {
+      i++;
+    }
+    final tok = s.substring(st, i);
+    final n = num.tryParse(tok);
+    if (n != null) return n.toDouble();
+    return _Op(tok);
+  }
+}
+
+/// Character widths of one font, for placing each glyph.
+class _FontW {
+  _FontW({required this.twoByte, required this.widths, required this.dflt, this.scale = 1 / 1000});
+  final bool twoByte;
+  final Map<int, double> widths;
+  final double dflt;
+  final double scale; // glyph units -> text space units per 1 of font size
+  double w(int code) => (widths[code] ?? dflt) * scale;
+}
+
+class PdfRedactor {
+  /// Remove the text and pictures inside [rects] (page index -> rectangles in
+  /// page points, top-left origin) from [pdf]. Text outside keeps its exact
+  /// position. Returns [pdf] unchanged when nothing applies.
+  static Uint8List redact(Uint8List pdf, Map<int, List<Rect>> rects) {
+    if (rects.values.every((r) => r.isEmpty)) return pdf;
+    final o = PdfFontExtractor._parseObjects(pdf);
+    final cache = <int, dynamic>{};
+    dynamic obj(int n) => cache.putIfAbsent(n, () {
+          final body = o.dicts[n] ?? o.streamDicts[n];
+          return body == null ? null : _Px(body).value();
+        });
+    dynamic res(dynamic v) {
+      for (var k = 0; k < 8 && v is _Rf; k++) {
+        v = obj(v.n);
+      }
+      return v;
+    }
+
+    final text = latin1.decode(pdf, allowInvalid: true);
+    final roots = RegExp(r'/Root\s+(\d+)\s+\d+\s+R').allMatches(text).toList();
+    final sx = RegExp(r'startxref\s+(\d+)').allMatches(text).toList();
+    if (roots.isEmpty || sx.isEmpty) return pdf;
+    final rootNum = int.parse(roots.last.group(1)!);
+    final root = res(_Rf(rootNum));
+    if (root is! Map) return pdf;
+    final pages = <(int, Map, dynamic, dynamic)>[];
+    void walk(dynamic node, dynamic inhRes, dynamic inhBox, int num, int depth) {
+      final d = res(node);
+      if (d is! Map || depth > 40) return;
+      final r = d['Resources'] ?? inhRes, box = d['CropBox'] ?? d['MediaBox'] ?? inhBox;
+      final kids = res(d['Kids']);
+      if (kids is List) {
+        for (final k in kids) {
+          walk(k, r, box, k is _Rf ? k.n : -1, depth + 1);
+        }
+      } else {
+        pages.add((num, d, r, box));
+      }
+    }
+
+    final pr = root['Pages'];
+    walk(pr, null, null, pr is _Rf ? pr.n : -1, 0);
+
+    // fonts of a resource dictionary
+    final fontCache = <String, _FontW>{};
+    _FontW fontOf(dynamic resources, String name) {
+      final rs = res(resources);
+      final fonts = rs is Map ? res(rs['Font']) : null;
+      final ref = fonts is Map ? fonts[name] : null;
+      final key = ref is _Rf ? 'r${ref.n}' : 'n$name${identityHashCode(fonts)}';
+      return fontCache.putIfAbsent(key, () => _fontW(res(ref), res));
+    }
+
+    final updates = <int, String>{}; // object number -> new object body
+    final newStreams = <int, Uint8List>{};
+    var next = math.max(
+        [...o.dicts.keys, ...o.streamDicts.keys].fold<int>(0, math.max) + 1,
+        RegExp(r'/Size\s+(\d+)').allMatches(text).map((m) => int.parse(m.group(1)!)).fold<int>(0, math.max));
+    for (final e in rects.entries) {
+      if (e.key < 0 || e.key >= pages.length || e.value.isEmpty) continue;
+      final (num, d, resources, boxV) = pages[e.key];
+      if (num < 0) continue;
+      final box = res(boxV);
+      if (box is! List || box.length < 4) continue;
+      final bx = [for (final v in box) (res(v) as num).toDouble()];
+      final left = math.min(bx[0], bx[2]), top = math.max(bx[1], bx[3]);
+      final contents = res(d['Contents']);
+      final streams = <int>[
+        if (d['Contents'] is _Rf && contents is! List) (d['Contents'] as _Rf).n,
+        if (contents is List)
+          for (final c in contents)
+            if (c is _Rf) c.n,
+      ];
+      if (streams.isEmpty) continue;
+      final buf = StringBuffer();
+      for (final sn in streams) {
+        final b = PdfFontExtractor._stream(o, sn);
+        if (b == null) {
+          buf.clear();
+          break;
+        }
+        buf
+          ..write(latin1.decode(b, allowInvalid: true))
+          ..write('\n');
+      }
+      if (buf.isEmpty) continue;
+      final content = buf.toString();
+      // page rectangles -> user space
+      final user = [for (final r in e.value) Rect.fromLTRB(r.left + left, top - r.bottom, r.right + left, top - r.top)];
+      final rs = res(resources);
+      final xo = rs is Map ? res(rs['XObject']) : null;
+      final out = _rewrite(content, user, (name) => fontOf(resources, name), (name) {
+        final ref = xo is Map ? xo[name] : null;
+        final sd = res(ref);
+        if (sd is! Map) return null;
+        final sub = sd['Subtype'];
+        if (sub is _Nm && sub.n == 'Image') return const Rect.fromLTWH(0, 0, 1, 1);
+        if (sub is _Nm && sub.n == 'Form') {
+          final bb = res(sd['BBox']);
+          final m = res(sd['Matrix']);
+          if (bb is! List || bb.length < 4) return null;
+          final b = [for (final v in bb) (res(v) as num).toDouble()];
+          var r = Rect.fromLTRB(math.min(b[0], b[2]), math.min(b[1], b[3]), math.max(b[0], b[2]), math.max(b[1], b[3]));
+          if (m is List && m.length == 6) {
+            final mm = [for (final v in m) (res(v) as num).toDouble()];
+            final pts = [r.topLeft, r.topRight, r.bottomLeft, r.bottomRight].map((p) => Offset(mm[0] * p.dx + mm[2] * p.dy + mm[4], mm[1] * p.dx + mm[3] * p.dy + mm[5]));
+            r = pts.fold<Rect?>(null, (a, p) => a == null ? Rect.fromPoints(p, p) : a.expandToInclude(Rect.fromPoints(p, p)))!;
+          }
+          return r;
+        }
+        return null;
+      });
+      if (out == null) continue;
+      final sNum = next++;
+      newStreams[sNum] = Uint8List.fromList(ZLibCodec().encode(latin1.encode(out)));
+      final pageBody = o.dicts[num];
+      if (pageBody == null) continue;
+      updates[num] = pageBody.replaceFirst(RegExp(r'/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])'), '/Contents $sNum 0 R');
+    }
+    if (updates.isEmpty) return pdf;
+
+    // incremental update
+    final bb = BytesBuilder(copy: false)..add(pdf);
+    var pos = pdf.length;
+    void w(List<int> b) {
+      bb.add(b);
+      pos += b.length;
+    }
+
+    if (pdf.isNotEmpty && pdf.last != 10) w([10]);
+    final offsets = <int, int>{};
+    newStreams.forEach((n, data) {
+      offsets[n] = pos;
+      w(latin1.encode('$n 0 obj\n<< /Length ${data.length} /Filter /FlateDecode >>\nstream\n'));
+      w(data);
+      w(latin1.encode('\nendstream\nendobj\n'));
+    });
+    updates.forEach((n, body) {
+      offsets[n] = pos;
+      w(latin1.encode('$n 0 obj\n${body.trim()}\nendobj\n'));
+    });
+    final xref = pos;
+    final sb = StringBuffer('xref\n0 1\n0000000000 65535 f \n');
+    for (final n in (offsets.keys.toList()..sort())) {
+      sb.write('$n 1\n${offsets[n].toString().padLeft(10, '0')} 00000 n \n');
+    }
+    final info = RegExp(r'/Info\s+(\d+\s+\d+\s+R)').allMatches(text).lastOrNull?.group(1);
+    final id = RegExp(r'/ID\s*(\[[^\]]*\])').allMatches(text).lastOrNull?.group(1);
+    sb.write('trailer\n<< /Size $next /Root $rootNum 0 R /Prev ${sx.last.group(1)}${info == null ? '' : ' /Info $info'}${id == null ? '' : ' /ID $id'} >>\nstartxref\n$xref\n%%EOF\n');
+    w(latin1.encode(sb.toString()));
+    return bb.toBytes();
+  }
+
+  static _FontW _fontW(dynamic f, dynamic Function(dynamic) res) {
+    if (f is! Map) return _FontW(twoByte: false, widths: const {}, dflt: 500);
+    final sub = f['Subtype'] is _Nm ? (f['Subtype'] as _Nm).n : '';
+    if (sub == 'Type0') {
+      final desc = res(f['DescendantFonts']);
+      final df = res(desc is List && desc.isNotEmpty ? desc.first : null);
+      final widths = <int, double>{};
+      var dw = 1000.0;
+      if (df is Map) {
+        final d = res(df['DW']);
+        if (d is num) dw = d.toDouble();
+        final arr = res(df['W']);
+        if (arr is List) {
+          var k = 0;
+          while (k < arr.length) {
+            final a = res(arr[k]);
+            final b = k + 1 < arr.length ? res(arr[k + 1]) : null;
+            if (a is num && b is List) {
+              for (var j = 0; j < b.length; j++) {
+                final v = res(b[j]);
+                if (v is num) widths[a.toInt() + j] = v.toDouble();
+              }
+              k += 2;
+            } else if (a is num && b is num && k + 2 < arr.length) {
+              final v = res(arr[k + 2]);
+              for (var c = a.toInt(); c <= b.toInt() && c - a.toInt() < 70000; c++) {
+                widths[c] = v is num ? v.toDouble() : dw;
+              }
+              k += 3;
+            } else {
+              k++;
+            }
+          }
+        }
+      }
+      return _FontW(twoByte: true, widths: widths, dflt: dw);
+    }
+    final widths = <int, double>{};
+    final first = res(f['FirstChar']);
+    final ws = res(f['Widths']);
+    if (first is num && ws is List) {
+      for (var j = 0; j < ws.length; j++) {
+        final v = res(ws[j]);
+        if (v is num) widths[first.toInt() + j] = v.toDouble();
+      }
+    }
+    final desc = res(f['FontDescriptor']);
+    var missing = desc is Map && res(desc['MissingWidth']) is num ? (res(desc['MissingWidth']) as num).toDouble() : 0.0;
+    if (sub == 'Type3') {
+      final fm = res(f['FontMatrix']);
+      final sc = fm is List && fm.isNotEmpty && res(fm.first) is num ? (res(fm.first) as num).toDouble() : 0.001;
+      return _FontW(twoByte: false, widths: widths, dflt: missing, scale: sc);
+    }
+    if (widths.isEmpty) {
+      // standard 14 font without widths: measure with the built-in metrics
+      final base = f['BaseFont'] is _Nm ? (f['BaseFont'] as _Nm).n : 'Helvetica';
+      final fam = RegExp('Courier', caseSensitive: false).hasMatch(base)
+          ? sf.PdfFontFamily.courier
+          : RegExp('Times', caseSensitive: false).hasMatch(base)
+              ? sf.PdfFontFamily.timesRoman
+              : RegExp('Symbol', caseSensitive: false).hasMatch(base)
+                  ? sf.PdfFontFamily.symbol
+                  : RegExp('Dingbat', caseSensitive: false).hasMatch(base)
+                      ? sf.PdfFontFamily.zapfDingbats
+                      : sf.PdfFontFamily.helvetica;
+      final bold = RegExp('Bold', caseSensitive: false).hasMatch(base), it = RegExp('Italic|Oblique', caseSensitive: false).hasMatch(base);
+      final styles = [if (bold) sf.PdfFontStyle.bold, if (it) sf.PdfFontStyle.italic];
+      final font = styles.isEmpty
+          ? sf.PdfStandardFont(fam, 1000)
+          : styles.length == 1
+              ? sf.PdfStandardFont(fam, 1000, style: styles.first)
+              : sf.PdfStandardFont(fam, 1000, multiStyle: styles);
+      for (var c = 32; c < 256; c++) {
+        try {
+          widths[c] = font.measureString(String.fromCharCode(c)).width;
+        } catch (_) {}
+      }
+      if (missing == 0) missing = 500;
+    }
+    return _FontW(twoByte: false, widths: widths, dflt: missing);
+  }
+
+  /// The content with glyphs and pictures inside [rects] (user space) removed;
+  /// null if nothing was removed.
+  static String? _rewrite(String content, List<Rect> rects, _FontW Function(String) fontOf, Rect? Function(String) xobject) {
+    final p = _Cx(content);
+    final edits = <(int, int, String)>[];
+    var ctm = <double>[1, 0, 0, 1, 0, 0];
+    var tm = <double>[1, 0, 0, 1, 0, 0], tlm = <double>[1, 0, 0, 1, 0, 0];
+    var tc = 0.0, tw = 0.0, th = 1.0, tl = 0.0, fs = 0.0, rise = 0.0;
+    _FontW? font;
+    final stack = <(List<double>, double, double, double, double, double, double, _FontW?)>[];
+    final ops = <(Object?, int)>[]; // operand and its start
+    var removed = false;
+
+    bool inside(double x, double y) {
+      for (final r in rects) {
+        if (r.contains(Offset(x, y))) return true;
+      }
+      return false;
+    }
+
+    double covered(Rect b) {
+      var best = 0.0;
+      for (final r in rects) {
+        final i = r.intersect(b);
+        if (i.width > 0 && i.height > 0) best = math.max(best, i.width * i.height / math.max(1e-9, b.width * b.height));
+      }
+      return best;
+    }
+
+    Rect mapRect(Rect r, List<double> m) {
+      final pts = [r.topLeft, r.topRight, r.bottomLeft, r.bottomRight].map((q) => Offset(m[0] * q.dx + m[2] * q.dy + m[4], m[1] * q.dx + m[3] * q.dy + m[5]));
+      return pts.fold<Rect?>(null, (a, q) => a == null ? Rect.fromPoints(q, q) : a.expandToInclude(Rect.fromPoints(q, q)))!;
+    }
+
+    // shows one string; returns the TJ pieces (kept strings / adjustments) and whether anything went
+    (List<Object>, bool) show(List<int> bytes) {
+      final f = font;
+      final pieces = <Object>[];
+      var any = false;
+      if (f == null || fs == 0 || th == 0) return ([_CStr(bytes)], false);
+      final codes = <int>[];
+      if (f.twoByte) {
+        for (var k = 0; k + 1 < bytes.length; k += 2) {
+          codes.add(bytes[k] << 8 | bytes[k + 1]);
+        }
+      } else {
+        codes.addAll(bytes);
+      }
+      var keep = <int>[];
+      var adj = 0.0;
+      void flushKeep() {
+        if (keep.isNotEmpty) {
+          pieces.add(_CStr(keep));
+          keep = <int>[];
+        }
+      }
+
+      for (final code in codes) {
+        final w0 = f.w(code);
+        final adv = (w0 * fs + tc + (!f.twoByte && code == 32 ? tw : 0)) * th;
+        final trm = _mul(tm, ctm);
+        final cx = w0 * fs * th / 2, cy = fs * .35 + rise;
+        final x = trm[0] * cx + trm[2] * cy + trm[4], y = trm[1] * cx + trm[3] * cy + trm[5];
+        if (inside(x, y)) {
+          any = true;
+          flushKeep();
+          adj += adv;
+        } else {
+          if (adj != 0) {
+            pieces.add(-adj / (fs * th) * 1000);
+            adj = 0;
+          }
+          if (f.twoByte) {
+            keep.addAll([code >> 8, code & 255]);
+          } else {
+            keep.add(code);
+          }
+        }
+        tm = _mul([1, 0, 0, 1, adv, 0], tm);
+      }
+      flushKeep();
+      if (adj != 0) pieces.add(-adj / (fs * th) * 1000);
+      return (pieces, any);
+    }
+
+    String tj(List<Object> pieces) {
+      final b = StringBuffer('[');
+      for (final x in pieces) {
+        if (x is _CStr) {
+          b.write('<');
+          for (final c in x.bytes) {
+            b.write(c.toRadixString(16).padLeft(2, '0'));
+          }
+          b.write('>');
+        } else {
+          b.write(' ${(x as double).toStringAsFixed(3)} ');
+        }
+      }
+      b.write('] TJ');
+      return b.toString();
+    }
+
+    double n(int k) {
+      final v = ops.length > k ? ops[ops.length - 1 - k].$1 : 0;
+      return v is num ? v.toDouble() : 0.0;
+    }
+
+    while (true) {
+      p.ws();
+      final st = p.i;
+      final v = p.value();
+      if (v == null) break;
+      if (p.i == st) {
+        p.i++;
+        continue;
+      }
+      if (v is! _Op) {
+        ops.add((v, st));
+        continue;
+      }
+      final opStart = ops.isEmpty ? st : ops.first.$2, opEnd = p.i;
+      switch (v.op) {
+        case 'q':
+          stack.add((ctm, tc, tw, th, tl, fs, rise, font));
+        case 'Q':
+          if (stack.isNotEmpty) {
+            final g = stack.removeLast();
+            ctm = g.$1;
+            tc = g.$2;
+            tw = g.$3;
+            th = g.$4;
+            tl = g.$5;
+            fs = g.$6;
+            rise = g.$7;
+            font = g.$8;
+          }
+        case 'cm':
+          if (ops.length >= 6) ctm = _mul([n(5), n(4), n(3), n(2), n(1), n(0)], ctm);
+        case 'BT':
+          tm = [1, 0, 0, 1, 0, 0];
+          tlm = [1, 0, 0, 1, 0, 0];
+        case 'Tc':
+          tc = n(0);
+        case 'Tw':
+          tw = n(0);
+        case 'Tz':
+          th = n(0) / 100;
+        case 'TL':
+          tl = n(0);
+        case 'Ts':
+          rise = n(0);
+        case 'Tf':
+          fs = n(0);
+          final nm = ops.length >= 2 ? ops[ops.length - 2].$1 : null;
+          font = nm is _Nm ? fontOf(nm.n) : null;
+        case 'Td':
+          tlm = _mul([1, 0, 0, 1, n(1), n(0)], tlm);
+          tm = tlm;
+        case 'TD':
+          tl = -n(0);
+          tlm = _mul([1, 0, 0, 1, n(1), n(0)], tlm);
+          tm = tlm;
+        case 'Tm':
+          tlm = [n(5), n(4), n(3), n(2), n(1), n(0)];
+          tm = tlm;
+        case 'T*':
+          tlm = _mul([1, 0, 0, 1, 0, -tl], tlm);
+          tm = tlm;
+        case 'Tj' || "'" || '"':
+          var prefix = '';
+          if (v.op != 'Tj') {
+            if (v.op == '"' && ops.length >= 3) {
+              tw = n(2);
+              tc = n(1);
+              prefix = '${n(2)} Tw ${n(1)} Tc ';
+            }
+            tlm = _mul([1, 0, 0, 1, 0, -tl], tlm);
+            tm = tlm;
+            prefix += 'T* ';
+          }
+          final s0 = ops.isNotEmpty ? ops.last.$1 : null;
+          if (s0 is _CStr) {
+            final (pieces, any) = show(s0.bytes);
+            if (any) {
+              removed = true;
+              edits.add((opStart, opEnd, prefix + tj(pieces)));
+            }
+          }
+        case 'TJ':
+          final arr = ops.isNotEmpty ? ops.last.$1 : null;
+          if (arr is List) {
+            final pieces = <Object>[];
+            var any = false;
+            for (final el in arr) {
+              if (el is _CStr) {
+                final (ps, a) = show(el.bytes);
+                any |= a;
+                pieces.addAll(ps);
+              } else if (el is num) {
+                pieces.add(el.toDouble());
+                tm = _mul([1, 0, 0, 1, -el / 1000 * fs * th, 0], tm);
+              }
+            }
+            if (any) {
+              removed = true;
+              edits.add((opStart, opEnd, tj(pieces)));
+            }
+          }
+        case 'Do':
+          final nm = ops.isNotEmpty ? ops.last.$1 : null;
+          if (nm is _Nm) {
+            final r = xobject(nm.n);
+            if (r != null && covered(mapRect(r, ctm)) > .9) {
+              removed = true;
+              edits.add((opStart, opEnd, ''));
+            }
+          }
+        case 'BI':
+          final id = content.indexOf(RegExp(r'\sID\s'), p.i);
+          final ei = id < 0 ? -1 : content.indexOf(RegExp(r'\sEI(\s|$)'), id + 4);
+          p.i = ei < 0 ? content.length : ei + 3;
+          if (covered(mapRect(const Rect.fromLTWH(0, 0, 1, 1), ctm)) > .9) {
+            removed = true;
+            edits.add((st, p.i, ''));
+          }
+      }
+      ops.clear();
+    }
+    if (!removed) return null;
+    final b = StringBuffer();
+    var at = 0;
+    for (final (s0, e0, t) in edits) {
+      if (s0 < at) continue;
+      b
+        ..write(content.substring(at, s0))
+        ..write(t);
+      at = e0;
+    }
+    b.write(content.substring(at));
+    return b.toString();
   }
 }

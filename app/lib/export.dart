@@ -2,10 +2,12 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:image/image.dart' as img;
 import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import 'fonts.dart';
 import 'ocr.dart';
 import 'state.dart';
 
@@ -123,6 +125,8 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
           final m = (doc ?? pdfFont(a)).measureString(a.text, format: fmt);
           g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.bg!)), bounds: Rect.fromLTWH(-a.size * .15, -a.size * .05, m.width + a.size * .3, m.height + a.size * .1));
         }
+        // bold asked for but the font has no bold face: draw the outline too
+        final fakeBold = doc != null && docF != null && a.bold && !docF.isBold ? sf.PdfPen(_c(a.color), width: a.size * .035) : null;
         if (doc != null && docF != null && !docF.coversAll(a.text)) {
           // characters the document font lacks are written in the closest standard font
           final alt = pdfFont(a.copy()..font = a.fam);
@@ -132,11 +136,11 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
           for (final (t, own) in docF.segments(a.text)) {
             final f = own ? doc : alt;
             final ff = own ? fmt : altFmt;
-            g.drawString(t, f, brush: brush, bounds: Rect.fromLTWH(x, own ? 0 : (doc.height - f.height) * .8, 0, 0), format: ff);
+            g.drawString(t, f, brush: brush, pen: own ? fakeBold : null, bounds: Rect.fromLTWH(x, own ? 0 : (doc.height - f.height) * .8, 0, 0), format: ff);
             x += f.measureString(t, format: ff).width;
           }
         } else {
-          g.drawString(a.text, doc ?? pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), bounds: const Rect.fromLTWH(0, 0, 0, 0), format: fmt);
+          g.drawString(a.text, doc ?? pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), pen: fakeBold, bounds: const Rect.fromLTWH(0, 0, 0, 0), format: fmt);
         }
         g.restore();
       case AType.image:
@@ -161,6 +165,25 @@ Uint8List _whiteJpeg() {
 }
 
 /// Build the output PDF for [list] (all pages, or a selection for extract/split).
+/// Source bytes with everything under white-outs (deleted, moved or retyped
+/// content) really removed, not just covered.
+Uint8List _redacted(EditorState s, int si, List<PageItem> list) {
+  final rects = <int, List<Rect>>{};
+  for (final p in list) {
+    if (p.src != si) continue;
+    for (final a in p.annots) {
+      if (a.type == AType.whiteout) (rects[p.index] ??= []).add(a.rect);
+    }
+  }
+  if (rects.isEmpty) return s.sources[si].bytes;
+  try {
+    return PdfRedactor.redact(s.sources[si].bytes, rects);
+  } catch (e) {
+    debugPrint('redaction skipped: $e');
+    return s.sources[si].bytes;
+  }
+}
+
 Future<Uint8List> buildPdf(EditorState s, List<PageItem> list, {bool flatten = false}) async {
   final used = list.where((p) => p.src >= 0).map((p) => p.src).toSet();
 
@@ -171,7 +194,7 @@ Future<Uint8List> buildPdf(EditorState s, List<PageItem> list, {bool flatten = f
     final same = list.length == src.doc.pages.length &&
         List.generate(list.length, (i) => list[i].index == i && list[i].rot == 0 && s.intrinsicRot(list[i]) == 0).every((x) => x);
     if (same) {
-      final d = sf.PdfDocument(inputBytes: src.bytes);
+      final d = sf.PdfDocument(inputBytes: _redacted(s, si, list));
       try {
         _applyForms(d, si, s, flatten);
         for (var i = 0; i < list.length; i++) {
@@ -189,7 +212,7 @@ Future<Uint8List> buildPdf(EditorState s, List<PageItem> list, {bool flatten = f
   final temp = <px.PdfDocument>[];
   try {
     for (final si in used) {
-      var bytes = s.sources[si].bytes;
+      var bytes = _redacted(s, si, list);
       if (s.sources[si].fields.isNotEmpty) {
         final d = sf.PdfDocument(inputBytes: bytes);
         try {

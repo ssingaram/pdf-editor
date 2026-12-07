@@ -660,3 +660,46 @@ Future<(Uint8List, String ext)> exportPdf(Uint8List pdf, ExportFormat f, ExportO
   final ink = dark[dark.length ~/ 2].$2;
   return (Color(0xFF000000 | bg), Color(0xFF000000 | ink));
 }
+
+
+/// The page's background over [r] (pixels), rebuilt from the rows just above and
+/// below it; null when the plain colour [bg] already matches.
+Uint8List? backgroundPatch(img.Image im, Rect r, Color bg) {
+  final x0 = r.left.floor().clamp(0, im.width - 1), y0 = r.top.floor().clamp(0, im.height - 1);
+  final x1 = r.right.ceil().clamp(x0 + 1, im.width), y1 = r.bottom.ceil().clamp(y0 + 1, im.height);
+  final w = x1 - x0, h = y1 - y0;
+  if (w * h > 4000000) return null;
+  final br = (bg.r * 255).round(), bgg = (bg.g * 255).round(), bb = (bg.b * 255).round();
+  List<int> px(int x, int y) {
+    final p = im.getPixel(x, y.clamp(0, im.height - 1));
+    return [p.r.toInt(), p.g.toInt(), p.b.toInt()];
+  }
+
+  int dist(List<int> c) => (c[0] - br).abs() + (c[1] - bgg).abs() + (c[2] - bb).abs();
+  List<int> sample(int x, int from, int step) {
+    for (var i = 0; i < 4; i++) {
+      final c = px(x, from + step * i);
+      if (dist(c) < 90) return c;
+    }
+    return [br, bgg, bb];
+  }
+
+  var spread = 0;
+  final above = <List<int>>[], below = <List<int>>[];
+  for (var x = x0; x < x1; x++) {
+    final a = sample(x, y0 - 2, -1), b = sample(x, y1 + 1, 1);
+    above.add(a);
+    below.add(b);
+    spread = math.max(spread, math.max(dist(a), dist(b)));
+  }
+  if (spread < 14) return null;
+  final out = img.Image(width: w, height: h);
+  for (var y = 0; y < h; y++) {
+    final t = h == 1 ? 0.0 : y / (h - 1);
+    for (var x = 0; x < w; x++) {
+      final a = above[x], b = below[x];
+      out.setPixelRgb(x, y, (a[0] + (b[0] - a[0]) * t).round(), (a[1] + (b[1] - a[1]) * t).round(), (a[2] + (b[2] - a[2]) * t).round());
+    }
+  }
+  return img.encodePng(out, level: 4);
+}

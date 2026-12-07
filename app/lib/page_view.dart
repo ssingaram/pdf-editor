@@ -74,6 +74,8 @@ TextStyle annotTextStyle(Annot a, double zoom, EditorState s) {
         color: a.color,
         fontFamily: df.family,
         fontFamilyFallback: _stdFallback[fam],
+        // bold text in a font without a bold face is made bold (as in the saved PDF)
+        fontWeight: a.bold && !df.isBold ? FontWeight.w700 : null,
         letterSpacing: a.lsDoc * zoom,
         wordSpacing: a.wsDoc * zoom);
   }

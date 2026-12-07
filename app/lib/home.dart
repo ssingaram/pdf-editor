@@ -885,6 +885,8 @@ class _HomeState extends State<Home> {
       return 0;
     }
 
+    // bold/italic kept: from the text itself or the font it is set in
+    if (df != null && df.isBold) t.bold = true;
     t.lsStd = fit((sz) => pdfFont(t..size = sz).measureString(text).width);
     t.size = (size * 100).floor() / 100;
     if (df != null && df.family != null && df.pdfFont(size) != null) {
@@ -1886,6 +1888,7 @@ class _HomeState extends State<Home> {
               padding: const EdgeInsets.symmetric(horizontal: 8),
               child: Text('${selText.length} characters selected', style: const TextStyle(fontWeight: FontWeight.w600))),
           TextButton.icon(onPressed: _copySelectedText, icon: const Icon(Icons.copy, size: 18), label: const Text('Copy')),
+          TextButton.icon(onPressed: _deleteSelectedText, icon: const Icon(Icons.delete_outline, size: 18), label: const Text('Delete')),
           TextButton.icon(onPressed: () => _markSelectedText('highlight'), icon: const Icon(Icons.highlight, size: 18), label: const Text('Highlight')),
           TextButton.icon(onPressed: () => _markSelectedText('underline'), icon: const Icon(Icons.format_underline, size: 18), label: const Text('Underline')),
           TextButton.icon(onPressed: () => _markSelectedText('strike'), icon: const Icon(Icons.format_strikethrough, size: 18), label: const Text('Strike out')),
@@ -1968,6 +1971,41 @@ class _HomeState extends State<Home> {
     _toast('Copied ${t.length} characters');
   }
 
+  /// Delete the selected PDF text: it is taken out of the file when saved
+  /// (and covered with the page's own background meanwhile).
+  Future<void> _deleteSelectedText() async {
+    final ts = s.textSel;
+    final p = ts == null ? null : s.pageById(ts.page);
+    if (ts == null || p == null || p.src < 0) return;
+    final rects = ts.rects(s.linesOf(p));
+    if (rects.isEmpty) return;
+    img.Image? page;
+    double k = 1;
+    try {
+      final (png, kk) = await renderPagePng(s, p, longSide: 2400);
+      k = kk;
+      page = await compute(img.decodePng, png);
+    } catch (_) {}
+    for (final r in rects) {
+      final rr = r.inflate(.5);
+      final pxr = Rect.fromLTRB(rr.left * k, rr.top * k, rr.right * k, rr.bottom * k);
+      final (bg, _) = page == null ? (Colors.white, Colors.black) : colorsIn(page, pxr);
+      final wo = Annot(id: s.nextId(), type: AType.whiteout, a: rr.topLeft, b: rr.bottomRight, color: bg);
+      final patch = page == null ? null : backgroundPatch(page, pxr, bg);
+      if (patch != null) {
+        try {
+          final fr = await (await ui.instantiateImageCodec(patch)).getNextFrame();
+          s.images['bg${wo.id}'] = ImgData(patch, fr.image);
+          wo.imageKey = 'bg${wo.id}';
+        } catch (_) {}
+      }
+      p.annots.add(wo);
+    }
+    s.textSel = null;
+    s.commit();
+    _toast('Deleted — it is removed from the file when you save');
+  }
+
   /// Turn the selected text into highlights (or underline / strike-through marks).
   void _markSelectedText(String how) {
     final ts = s.textSel;
@@ -2021,6 +2059,10 @@ class _HomeState extends State<Home> {
   }
 
   void _deleteSel() {
+    if (s.sel == null && (s.textSel?.isEmpty == false)) {
+      _deleteSelectedText();
+      return;
+    }
     final a = s.selected;
     if (a != null) _editOrig.remove(a.id);
     s.editingText = null;

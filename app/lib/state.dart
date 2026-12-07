@@ -831,7 +831,8 @@ class EditorState extends ChangeNotifier {
     if (s == null) return;
     final p = pageById(s.page);
     final items = selectedAll;
-    final ids = {for (final a in items) a.id, for (final a in items) if (a.link != null) a.link!};
+    // the cover over a picked-up item's original stays: deleting removes it from the file
+    final ids = {for (final a in items) a.id};
     p?.annots.removeWhere((x) => ids.contains(x.id));
     sel = null;
     multi.clear();
