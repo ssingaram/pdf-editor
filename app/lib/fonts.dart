@@ -1352,8 +1352,8 @@ class PdfRedactor {
         RegExp(r'/Size\s+(\d+)').allMatches(text).map((m) => int.parse(m.group(1)!)).fold<int>(0, math.max));
     for (final e in rects.entries) {
       if (e.key < 0 || e.key >= pages.length || e.value.isEmpty) continue;
-      final (num, d, resources, boxV) = pages[e.key];
-      if (num < 0) continue;
+      final (pnum, d, resources, boxV) = pages[e.key];
+      if (pnum < 0) continue;
       final box = res(boxV);
       if (box is! List || box.length < 4) continue;
       final bx = [for (final v in box) (res(v) as num).toDouble()];
@@ -1407,9 +1407,9 @@ class PdfRedactor {
       if (out == null) continue;
       final sNum = next++;
       newStreams[sNum] = Uint8List.fromList(ZLibCodec().encode(latin1.encode(out)));
-      final pageBody = o.dicts[num];
+      final pageBody = o.dicts[pnum];
       if (pageBody == null) continue;
-      updates[num] = pageBody.replaceFirst(RegExp(r'/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])'), '/Contents $sNum 0 R');
+      updates[pnum] = pageBody.replaceFirst(RegExp(r'/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])'), '/Contents $sNum 0 R');
     }
     if (updates.isEmpty) return pdf;
 
