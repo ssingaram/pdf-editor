@@ -858,7 +858,7 @@ class _HomeState extends State<Home> {
             : 'sans';
     // the document's own font: installed copy if there is one, else the embedded one
     final df = l.ocr ? null : await s.bestFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
-    var size = double.parse(l.size.toStringAsFixed(2));
+    var size = (l.size * 100 + 1e-6).floor() / 100; // rounded down, never up
     final text = l.text;
     final n = text.runes.length;
     final h = l.bounds.height;
