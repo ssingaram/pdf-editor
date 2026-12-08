@@ -43,3 +43,10 @@ powershell -ExecutionPolicy Bypass -File .\build_local.ps1 android    # Android 
 
 The files appear in `pdf-editor/dist`. The version number is `0.1.<number of commits>`;
 set `APP_VERSION` to choose another.
+
+## Building on GitHub instead
+
+Each change pushed to GitHub only runs the quick tests. To build the apps and publish a release:
+GitHub → the repository → **Actions** → **Build PDF Editor** → **Run workflow**, tick the
+platforms you want (Android and Windows are ticked; Mac is off because it uses the most build
+minutes) and press **Run workflow**. The release appears under **Releases** when it finishes.
