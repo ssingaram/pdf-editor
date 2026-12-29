@@ -29,6 +29,8 @@ if which in ('android', 'all') and os.path.isdir('android'):
                 <data android:scheme="file"/>
                 <data android:mimeType="application/pdf"/>
                 <data android:mimeType="application/epub+zip"/>
+                <data android:mimeType="image/vnd.djvu"/>
+                <data android:mimeType="image/x-djvu"/>
                 <data android:mimeType="application/x-mobipocket-ebook"/>
                 <data android:mimeType="application/vnd.amazon.ebook"/>
                 <data android:mimeType="application/x-fictionbook+xml"/>
@@ -43,6 +45,8 @@ if which in ('android', 'all') and os.path.isdir('android'):
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="application/pdf"/>
                 <data android:mimeType="application/epub+zip"/>
+                <data android:mimeType="image/vnd.djvu"/>
+                <data android:mimeType="image/x-djvu"/>
                 <data android:mimeType="application/x-mobipocket-ebook"/>
                 <data android:mimeType="application/vnd.amazon.ebook"/>
                 <data android:mimeType="application/x-fictionbook+xml"/>
@@ -102,6 +106,9 @@ if which in ('macos', 'all') and os.path.isdir('macos'):
 				<string>cbr</string>
 				<string>cb7</string>
 				<string>cbt</string>
+				<string>djvu</string>
+				<string>djv</string>
+				<string>kfx</string>
 			</array>
 		</dict>
 	</array>

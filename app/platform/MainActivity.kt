@@ -45,7 +45,7 @@ class MainActivity : FlutterActivity() {
         const val CREATE_DOC = 4102
         val OPEN_TYPES = arrayOf("application/pdf", "application/epub+zip", "application/x-mobipocket-ebook", "application/vnd.amazon.ebook",
             "application/vnd.amazon.mobi8-ebook", "application/x-fictionbook+xml", "application/x-fictionbook", "application/x-cbz", "application/x-cbr",
-            "application/vnd.comicbook+zip", "application/vnd.comicbook-rar", "application/zip", "application/octet-stream", "text/plain", "text/html", "text/xml", "application/xml")
+            "application/vnd.comicbook+zip", "application/vnd.comicbook-rar", "image/vnd.djvu", "image/x-djvu", "application/vnd.rar", "application/x-rar-compressed", "application/x-7z-compressed", "application/zip", "application/octet-stream", "text/plain", "text/html", "text/xml", "application/xml")
     }
 
     private class Problem(message: String, val code: String = "read") : Exception(message)

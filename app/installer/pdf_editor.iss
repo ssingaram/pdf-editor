@@ -82,6 +82,15 @@ Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueTyp
 Root: HKCU; Subkey: "Software\Classes\.cbt\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".cbt"; ValueData: ""
 Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbt"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.kfx\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".kfx"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".kfx"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.djv\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".djv"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".djv"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.djvu\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".djvu"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".djvu"; ValueData: "PDFEditor.Book"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "PDF Editor"; ValueData: "Software\PDFEditor\Capabilities"; Flags: uninsdeletevalue
 
 [Run]

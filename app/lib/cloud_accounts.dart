@@ -431,7 +431,7 @@ class CloudAccounts extends ChangeNotifier {
   // e-books are often stored under a general type
   static const _gTypes = [
     'application/pdf', 'application/octet-stream', 'application/epub+zip', 'application/x-mobipocket-ebook', 'application/vnd.amazon.ebook', 'application/x-fictionbook+xml', 'application/x-fictionbook', //
-    'application/zip', 'application/x-zip-compressed', 'application/x-cbz', 'application/x-cbr', 'application/vnd.comicbook+zip', 'application/vnd.comicbook-rar', 'text/plain', 'text/html', 'text/xml', 'application/xml'
+    'application/zip', 'application/x-zip-compressed', 'application/x-cbz', 'application/x-cbr', 'application/vnd.comicbook+zip', 'application/vnd.comicbook-rar', 'image/vnd.djvu', 'image/x-djvu', 'application/x-7z-compressed', 'application/vnd.rar', 'application/x-rar-compressed', 'text/plain', 'text/html', 'text/xml', 'application/xml'
   ];
   static const _msFields = 'id,name,size,file,folder,lastModifiedDateTime,cTag';
 

@@ -7,16 +7,17 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:xml/xml.dart';
 
+import 'bookcore.dart';
 import 'files.dart';
 
 /// Reading e-books: EPUB, Kindle (MOBI, AZW, AZW3, PRC without copy
 /// protection), FictionBook, comics (CBZ, CBT, CBR, CB7), text and web pages.
 /// All become the same list of blocks, which book_pdf.dart lays out as pages.
 
-enum BookKind { epub, mobi, fb2, comic, text, html, packedComic }
+enum BookKind { epub, mobi, fb2, comic, text, html, packedComic, djvu, kfx }
 
 /// Extensions the app opens besides PDF.
-const bookExtensions = ['epub', 'mobi', 'azw', 'azw3', 'prc', 'fb2', 'fbz', 'cbz', 'cbr', 'cb7', 'cbt', 'txt', 'html', 'htm', 'xhtml'];
+const bookExtensions = ['epub', 'mobi', 'azw', 'azw3', 'prc', 'fb2', 'fbz', 'cbz', 'cbr', 'cb7', 'cbt', 'djvu', 'djv', 'kfx', 'azw8', 'txt', 'html', 'htm', 'xhtml'];
 const openExtensions = ['pdf', ...bookExtensions];
 
 final _ext = RegExp('\\.(fb2\\.zip|${openExtensions.join('|')})\$', caseSensitive: false);
@@ -106,18 +107,20 @@ BookKind? bookKind(Uint8List bytes, String name) {
       return null;
     }
     if (names.contains('meta-inf/container.xml')) return BookKind.epub;
+    if (names.any((x) => RegExp(r'\.(voucher|kfx|azw)$').hasMatch(x) || x.startsWith('amzn'))) throw const FileProblem('This Kindle download is packed for the Kindle app and can’t be opened. If Amazon offers the book as EPUB or PDF under “Manage Your Content and Devices”, that copy opens here');
     if (names.any((x) => x.endsWith('.fb2'))) return BookKind.fb2;
     if (names.any(_isPicture) && !names.any((x) => x == '[content_types].xml')) return BookKind.comic;
     return null;
   }
   final pdb = _ascii(bytes, 60, 8);
   if (pdb == 'BOOKMOBI' || pdb == 'TEXtREAd') return BookKind.mobi;
-  if (head.startsWith('TPZ') || head.startsWith('CONT') || _starts(bytes, [0xEA, 0x44, 0x52, 0x4D, 0x49, 0x4F, 0x4E])) {
-    throw const FileProblem('This Kindle book uses Amazon’s newer or protected format, which only Kindle apps can open');
+  if (head.startsWith('CONT') && bytes.length > 18) return BookKind.kfx;
+  if (head.startsWith('TPZ') || _starts(bytes, [0xEA, 0x44, 0x52, 0x4D, 0x49, 0x4F, 0x4E])) {
+    throw const FileProblem('This Kindle book is copy-protected (DRM). It only opens in the Kindle app. If Amazon offers it as EPUB or PDF under “Manage Your Content and Devices”, that copy opens here');
   }
   if (head.startsWith('Rar!') || _starts(bytes, [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])) return BookKind.packedComic;
   if (_ascii(bytes, 257, 5) == 'ustar' || n.endsWith('.cbt')) return BookKind.comic;
-  if (head.startsWith('AT&TFORM')) throw const FileProblem('DjVu files can’t be opened. Convert the file to PDF first');
+  if (head.startsWith('AT&TFORM')) return BookKind.djvu;
   if (head.startsWith('ITSF')) throw const FileProblem('Windows help files (CHM) can’t be opened');
   if (head.contains('<FictionBook') || n.endsWith('.fb2')) return BookKind.fb2;
   if (RegExp(r'\.x?html?$').hasMatch(n)) return BookKind.html;
@@ -133,7 +136,10 @@ Book readBook(Uint8List bytes, BookKind kind, String name) {
       BookKind.epub => _Epub(bytes).read(),
       BookKind.mobi => _Mobi(bytes).read(),
       BookKind.fb2 => _fb2(bytes),
-      BookKind.comic || BookKind.packedComic => comicOf(_comicPages(bytes)),
+      BookKind.comic => comicOf(_comicPages(bytes)),
+      BookKind.packedComic => comicOf(coreFiles(coreRead(bytes.first == 0x52 ? CoreKind.rar : CoreKind.sevenZip, bytes))),
+      BookKind.kfx => _kfx(coreFiles(coreRead(CoreKind.kfx, bytes))),
+      BookKind.djvu => throw StateError('laid out already'),
       BookKind.html => _htmlBook(decodeText(bytes)),
       BookKind.text => _textBook(decodeText(bytes)),
     };
@@ -796,6 +802,23 @@ Book _fb2(Uint8List bytes) {
       title: info == null ? '' : all(info, 'book-title').firstOrNull?.innerText.trim() ?? '',
       author: author == null ? '' : [for (final t in ['first-name', 'middle-name', 'last-name']) ...all(author, t).map((e) => e.innerText.trim())].where((s) => s.isNotEmpty).join(' '),
       blocks: [if (front != null) ...[Pic(front, full: true), PageBreak()], ...blocks]);
+}
+
+// ---------- Kindle's KFX (unpacked by the app's own library) ----------
+
+Book _kfx(Map<String, Uint8List> f) {
+  String text(String k) => f[k] == null ? '' : utf8.decode(f[k]!, allowMalformed: true).trim();
+  final cover = f[text('cover')], blocks = <Block>[];
+  for (final k in f.keys.where((k) => k.startsWith('page/'))) {
+    final got = _page(text(k), css: {}, image: (s) => f[s]);
+    if (got.isEmpty) continue;
+    if (blocks.isNotEmpty) blocks.add(PageBreak());
+    blocks.addAll(got.length == 1 && got.first is Pic ? [Pic((got.first as Pic).bytes, full: true)..ids.addAll(got.first.ids)] : got);
+  }
+  return Book(title: text('title'), author: text('author'), blocks: [if (cover != null && blocks.firstOrNull is! Pic) ...[Pic(cover, full: true), PageBreak()], ...blocks], toc: [
+    for (final l in text('toc').split('\n'))
+      if (l.split('\t') case [final level, final title, final at]) (title: title, level: int.tryParse(level) ?? 0, target: at)
+  ]);
 }
 
 // ---------- comics ----------

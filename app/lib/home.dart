@@ -1931,7 +1931,7 @@ class _HomeState extends State<Home> {
             if (has) IconButton(tooltip: 'Export to Word, PowerPoint, Excel, text, HTML or images…', onPressed: _export, icon: const Icon(Icons.ios_share)),
             if (has) IconButton(tooltip: 'Sign digitally with a Digital ID…', onPressed: _signDigitally, icon: const Icon(Icons.verified_outlined)),
             if (has) IconButton(tooltip: 'Contents', onPressed: _contentsDialog, icon: const Icon(Icons.toc)),
-            if (s.book != null && s.book!.book != BookKind.comic && s.book!.book != BookKind.packedComic) _bookSizeButton(),
+            if (s.book != null && !const {BookKind.comic, BookKind.packedComic, BookKind.djvu}.contains(s.book!.book)) _bookSizeButton(),
             if (has) _protectionButton(),
             _cloudMenu(),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),

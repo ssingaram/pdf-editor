@@ -71,11 +71,38 @@ void main() {
     expect((['p10', 'p2', 'P1']..sort(naturalOrder)), ['P1', 'p2', 'p10']);
   });
 
+  test('RAR (old, new, text packing) and 7z comics give the same pages', () {
+    final want = read('rar5.cbr').blocks.cast<Pic>().map((p) => base64.encode(p.bytes)).toList();
+    expect(want, hasLength(3));
+    for (final n in ['rar4.cbr', 'rar4_ppmd.cbr', 'comic.cb7']) {
+      expect(read(n).blocks.cast<Pic>().map((p) => base64.encode(p.bytes)).toList(), want, reason: n);
+    }
+  });
+
+  test('KFX: text, looks, lists, table, picture and contents', () {
+    final b = read('sample.kfx'), t = textOf(b);
+    expect((b.title, b.author), ('The Harbour Lamp', 'A. Tester'));
+    expect(b.toc.map((t) => t.title), ['Old One', 'Old Two']);
+    expect(t, contains('Ελληνικά, Русский, ĄĆĘŁŃÓŚŹŻ, “quotes” — dash… cooperate.'));
+    expect(b.blocks.whereType<Para>().where((p) => p.heading > 0).map((p) => (p.text.trim(), p.heading)), [('Chapter One', 1), ('Chapter Two', 1), ('A section', 2)]);
+    final p = b.blocks.whereType<Para>().firstWhere((p) => p.text.startsWith('The lamp'));
+    expect([for (final r in p.runs) if (r.bold || r.italic) (r.text, r.bold, r.italic)], [('Bold words', true, false), ('slanted words', false, true), ('both', true, true)]);
+    expect(b.blocks.whereType<Para>().where((p) => p.bullet != null).map((p) => (p.bullet, p.text.trim())), [('•', 'first item'), ('•', 'second item'), ('1.', 'inner one'), ('2.', 'inner two')]);
+    expect(b.blocks.whereType<BTable>().single.rows.map((r) => r.first.text.trim()), ['Part', 'Pump', 'Valve']);
+    expect(b.blocks.whereType<Pic>(), hasLength(1));
+  });
+
   test('copy-protected and unsupported books say so; PDFs and other files are left alone', () {
     Matcher says(String s) => throwsA(isA<FileProblem>().having((e) => e.message, 'message', contains(s)));
     expect(() => read('locked.epub'), says('copy-protected'));
     expect(() => read('locked.azw'), says('copy-protected'));
-    expect(() => bookKind(Uint8List.fromList(ascii.encode('AT&TFORM....DJVM')), 'x.djvu'), says('DjVu'));
+    expect(() => read('locked.kfx'), says('copy-protected'));
+    expect(() => read('locked.cbr'), says('password'));
+    expect(() => read('locked.cb7'), says('password'));
+    expect(() => bookKind(Uint8List.fromList([0xEA, 0x44, 0x52, 0x4D, 0x49, 0x4F, 0x4E, 0xEE]), 'x.kfx'), says('copy-protected'));
+    for (final n in ['rar5.cbr', 'comic.cb7', 'sample.kfx']) {
+      expect(() => readBook(Uint8List.sublistView(fixture(n), 0, 5000), bookKind(fixture(n), n)!, n), throwsA(isA<FileProblem>()), reason: 'cut off: $n');
+    }
     expect(() => bookKind(Uint8List.fromList([1, 2, 3, 4]), 'x.epub'), says('damaged'));
     expect(bookKind(File('test_unit/fixtures/chrome.pdf').readAsBytesSync(), 'x.epub'), isNull, reason: 'the content decides');
     expect(bookKind(Uint8List.fromList(ascii.encode('Rar!....')), 'x.cbr'), BookKind.packedComic);
@@ -84,7 +111,7 @@ void main() {
 
   testWidgets('books open as pages with contents, text size and a safe Save', (tester) async {
     await tester.runAsync(() async {
-      for (final n in ['sample.epub', 'sample.mobi', 'sample.azw3', 'sample.fb2', 'comic.cbz', 'plain.txt']) {
+      for (final n in ['sample.epub', 'sample.mobi', 'sample.azw3', 'sample.fb2', 'comic.cbz', 'plain.txt', 'sample.kfx', 'rar4.cbr', 'sample.djvu']) {
         final w = Stopwatch()..start();
         final s = EditorState();
         await s.openPath('test_unit/fixtures/books/$n');
@@ -93,6 +120,15 @@ void main() {
         expect(s.pages, isNotEmpty);
         expect(s.saveTarget, isNull, reason: 'the book itself is never overwritten');
         if (n == 'comic.cbz') expect([for (final p in s.pages) s.viewSize(p).width > s.viewSize(p).height], [false, true, false]);
+        if (n == 'sample.djvu') {
+          expect(s.pages, hasLength(2));
+          await s.ensureLines(s.pages.first);
+          expect(s.linesOf(s.pages.first).map((l) => l.text).join(' '), contains('Scanned line 1 of a page'));
+          expect((await s.sources.first.doc.loadOutline()).map((e) => e.title), ['First page', 'Colour']);
+          final im = await PageRenderer.render(s, s.pages.first, 400);
+          final px = (await im!.toByteData())!.buffer.asUint8List();
+          expect([for (var i = 0; i < px.length; i += 4) if (px[i] < 100) 1].length, greaterThan(1000), reason: 'the scan shows');
+        }
         if (n == 'sample.epub') {
           expect(s.viewSize(s.pages[1]).width, 420);
           final o = await s.sources.first.doc.loadOutline();

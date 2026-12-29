@@ -6,11 +6,10 @@ import 'dart:ui' show Offset, Rect, Size;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:image/image.dart' as img;
-import 'package:path_provider/path_provider.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import 'book.dart';
-import 'files.dart';
+import 'bookcore.dart';
 
 /// Lays an e-book out as PDF pages, so that everything the app does with PDFs
 /// (reading, highlighting, searching, signing, saving) works with books.
@@ -28,10 +27,7 @@ class BookPdf {
 
 /// Turn a book into a PDF, away from the screen's thread.
 Future<BookPdf> bookToPdf(Uint8List bytes, BookKind kind, String name, double size) async {
-  if (kind == BookKind.packedComic) {
-    final pages = await _unpackComic(bytes);
-    return compute(_comicJob, (pages, name));
-  }
+  if (kind == BookKind.djvu) return compute(_djvuJob, bytes);
   final fonts = [
     for (final f in ['Serif-Regular', 'Serif-Bold', 'Serif-Italic', 'Serif-BoldItalic', 'Mono-Regular'])
       await rootBundle.load('assets/bookfonts/Liberation$f.ttf').then((d) => Uint8List.sublistView(d))
@@ -40,42 +36,9 @@ Future<BookPdf> bookToPdf(Uint8List bytes, BookKind kind, String name, double si
 }
 
 BookPdf _job((Uint8List, BookKind, String, double, List<Uint8List>) a) => BookLayout(readBook(a.$1, a.$2, a.$3), a.$5, a.$4).run();
-BookPdf _comicJob((Map<String, Uint8List>, String) a) {
-  final b = comicOf(a.$1);
-  if (b.blocks.isEmpty) throw const FileProblem('No pictures were found in this comic');
-  b.title = docBase(a.$2);
-  return BookLayout(b, const [], 11.5).run();
-}
 
-/// CBR and CB7: Windows and macOS come with a tool (tar) that reads RAR and 7z.
-Future<Map<String, Uint8List>> _unpackComic(Uint8List bytes) async {
-  const sorry = FileProblem('This comic is packed as RAR or 7z, which this device can’t unpack. Open it on a computer, or convert it to CBZ');
-  if (kIsWeb || Platform.isAndroid || Platform.isIOS) throw sorry;
-  final dir = await (await getTemporaryDirectory()).createTemp('comic');
-  try {
-    final from = File('${dir.path}${Platform.pathSeparator}comic.bin'), to = Directory('${dir.path}${Platform.pathSeparator}pages');
-    await from.writeAsBytes(bytes);
-    await to.create();
-    // the system's own copy, wherever the app was started from
-    final tool = Platform.isWindows ? '${Platform.environment['SystemRoot'] ?? r'C:\Windows'}\\System32\\tar.exe' : '/usr/bin/tar';
-    final ProcessResult r;
-    try {
-      r = await Process.run(tool, ['-xf', from.path, '-C', to.path]);
-    } on ProcessException {
-      throw sorry;
-    }
-    final out = <String, Uint8List>{};
-    await for (final f in to.list(recursive: true, followLinks: false)) {
-      if (f is File && RegExp(r'\.(jpe?g|png|gif|webp|bmp)$', caseSensitive: false).hasMatch(f.path)) out[f.path.replaceAll('\\', '/')] = await f.readAsBytes();
-    }
-    if (out.isEmpty && r.exitCode != 0) throw sorry;
-    return out;
-  } finally {
-    try {
-      await dir.delete(recursive: true);
-    } catch (_) {}
-  }
-}
+/// DjVu pages are pictures already; the library also takes over their text and contents.
+BookPdf _djvuJob(Uint8List b) => BookPdf(coreRead(CoreKind.djvu, b), '');
 
 /// A TrueType font with the width of each of its characters.
 class _Font {

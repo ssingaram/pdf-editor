@@ -40,6 +40,10 @@ class _PdfEditorAppState extends State<PdfEditorApp> implements TabHost {
   @override
   void initState() {
     super.initState();
+    LicenseRegistry.addLicense(() async* {
+      yield LicenseEntryWithLineBreaks(['bookcore (DjVu, RAR, 7z and KFX)'], await rootBundle.loadString('assets/licenses/bookcore.txt'));
+      yield LicenseEntryWithLineBreaks(['Liberation fonts'], await rootBundle.loadString('assets/fonts/OFL-liberation.txt'));
+    });
     _recents.load();
     Cloud.warm();
     CloudAccounts.instance.load();

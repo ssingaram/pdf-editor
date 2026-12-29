@@ -43,7 +43,7 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   private func deliver(_ paths: [String]) {
-    let kinds = ["pdf", "epub", "mobi", "azw", "azw3", "prc", "fb2", "fbz", "cbz", "cbr", "cb7", "cbt", "txt", "html", "htm", "xhtml", "fb2.zip"]
+    let kinds = ["pdf", "epub", "mobi", "azw", "azw3", "prc", "fb2", "fbz", "cbz", "cbr", "cb7", "cbt", "djvu", "djv", "kfx", "azw8", "txt", "html", "htm", "xhtml", "fb2.zip"]
     let pdfs = paths.filter { p in kinds.contains { p.lowercased().hasSuffix("." + $0) } }
     if pdfs.isEmpty { return }
     attachChannel()

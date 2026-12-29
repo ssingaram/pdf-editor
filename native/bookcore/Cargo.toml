@@ -1,0 +1,21 @@
+[package]
+name = "bookcore"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Reads DjVu, RAR, 7z and KFX files for PDF Editor"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+djvu-rs = { version = "=1.0.0-rc.3", default-features = false, features = ["std", "pdf"] } # MIT
+rar-reader = "=0.1.0" # BSD-2-Clause
+sevenz-rust2 = { version = "=0.30.0", default-features = false, features = ["bzip2", "ppmd"] } # Apache-2.0
+ebook-rs = { version = "=0.24.0", default-features = false } # MIT; only its KFX reader is used
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+panic = "unwind"
