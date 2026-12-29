@@ -904,8 +904,9 @@ class EditorState extends ChangeNotifier {
     pageSel.clear();
     sel = null;
     changed = false;
+    // released in the background: the screen needn't wait for it
     for (final s in closing) {
-      await s.doc.dispose();
+      s.doc.dispose().catchError((Object e) => debugPrint('close: $e'));
     }
   }
 
