@@ -608,8 +608,8 @@ class _HomeState extends State<Home> {
   ({double v, double h, Offset at}) _place(_Anchor a, double z, Offset focal) {
     final w = _contentWidth(a.widest, z), total = _gap * (s.pages.length + 1) + a.all * z + _endGap;
     final x = w / 2 + a.x * z, y = _gap * (a.page + 1) + (a.before + a.y) * z;
-    final h = (x - focal.dx).clamp(0.0, math.max(0.0, w - _viewport.width));
-    final v = (y - focal.dy).clamp(0.0, math.max(0.0, total - _viewport.height));
+    final h = (x - focal.dx).clamp(0.0, math.max<double>(0.0, w - _viewport.width));
+    final v = (y - focal.dy).clamp(0.0, math.max<double>(0.0, total - _viewport.height));
     return (v: v, h: h, at: Offset(x - h, y - v));
   }
 
