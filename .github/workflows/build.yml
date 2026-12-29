@@ -16,9 +16,9 @@ on:
         type: boolean
         default: true
       macos:
-        description: Build the Mac app (uses the most build minutes)
+        description: Build the Mac app
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write

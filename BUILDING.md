@@ -48,5 +48,4 @@ set `APP_VERSION` to choose another.
 
 Each change pushed to GitHub only runs the quick tests. To build the apps and publish a release:
 GitHub → the repository → **Actions** → **Build PDF Editor** → **Run workflow**, tick the
-platforms you want (Android and Windows are ticked; Mac is off because it uses the most build
-minutes) and press **Run workflow**. The release appears under **Releases** when it finishes.
+platforms you want (Android, Windows and Mac are all ticked) and press **Run workflow**. The release appears under **Releases** when it finishes.
