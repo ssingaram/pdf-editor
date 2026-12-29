@@ -72,7 +72,7 @@ class FakeCloud {
       }
     } else if (p.startsWith('/once/')) {
       expect(r.headers.value('authorization'), isNull, reason: 'the token stays with Microsoft Graph');
-      res.add(files[p.substring(6)]!);
+      res.add(files[Uri.decodeComponent(p.substring(6))]!);
     } else if (p == '/session') {
       expect(r.headers.value('authorization'), isNull);
       final range = r.headers.value('content-range') ?? '';
@@ -287,9 +287,11 @@ void main() {
     }
 
     await tester.tap(find.byTooltip('Cloud storage: open from or save to OneDrive, Google Drive, iCloud Drive, Dropbox…'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('Open from OneDrive (me@hotmail.com)'));
     await until(() => find.byType(CloudBrowser).evaluate().isNotEmpty && find.text('AB!2.pdf').evaluate().isNotEmpty, 'the files are listed');
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('AB!2.pdf'));
     await until(() => s.hasDoc, 'the document opens');
     expect(s.sources.first.cloudRev, 'c1');
@@ -304,6 +306,7 @@ void main() {
     await tester.tap(find.byTooltip('Save (Ctrl+S)').evaluate().isNotEmpty ? find.byTooltip('Save (Ctrl+S)') : find.text('Save').first);
     await until(() => find.text('Changed in the cloud').evaluate().isNotEmpty, 'the change is noticed');
     expect(cloud.revs['AB!2'], 7);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('Replace'));
     await until(() => cloud.revs['AB!2'] == 8, 'replaced on request');
