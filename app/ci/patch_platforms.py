@@ -73,6 +73,9 @@ if which in ('macos', 'all') and os.path.isdir('macos'):
             add = ''
             for k in ('com.apple.security.files.user-selected.read-write', 'com.apple.security.network.client'):
                 if k not in s: add += f'\t<key>{k}</key>\n\t<true/>\n'
+            # not sandboxed: cloud folders (iCloud Drive, OneDrive, Google Drive, Dropbox), recent files
+            # and saving back in place all need plain file access; this is a personal, self-built app
+            s = re.sub(r'(<key>com.apple.security.app-sandbox</key>\s*)<true/>', r'\1<false/>', s)
             i = s.rindex('</dict>')
             return s[:i] + add + s[i:]
         edit(ent, en)

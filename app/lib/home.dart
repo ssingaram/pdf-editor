@@ -14,6 +14,7 @@ import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'docs.dart';
+import 'cloud.dart';
 import 'convert.dart';
 import 'export.dart';
 import 'signatures.dart';
@@ -208,13 +209,110 @@ class _HomeState extends State<Home> {
 
   Future<void> _openRecent(RecentDoc r) async {
     if (!await _confirmDiscard()) return;
-    final p = r.openable;
-    if (p == null) return;
+    final got = await _readRecent(r);
+    if (got == null) return _toast('That file can’t be opened any more');
     await _run('Opening…', () async {
-      final bytes = await File(p).readAsBytes();
-      await s.openBytes(bytes, r.name, path: r.path);
+      await s.openBytes(got.$1, r.name, path: r.path, uri: got.$2);
       _afterOpen();
     });
+  }
+
+  /// A recent document's bytes (from its cloud app on Android when it has an address).
+  Future<(Uint8List, String?)?> _readRecent(RecentDoc r) async {
+    if (r.uri != null && !kIsWeb && Platform.isAndroid) {
+      try {
+        final m = await openChannel.invokeMethod<Map>('readUri', {'uri': r.uri});
+        if (m != null && m['bytes'] is Uint8List) return (m['bytes'] as Uint8List, r.uri);
+      } catch (_) {}
+    }
+    final p = r.openable;
+    if (p == null || !File(p).existsSync()) return null;
+    return (await File(p).readAsBytes(), null);
+  }
+
+  /// Open a PDF from a cloud service: its folder on a computer, the system
+  /// picker (Google Drive, OneDrive, Dropbox…) on Android.
+  Future<void> _openFromCloud(CloudPlace? place) async {
+    if (!kIsWeb && Platform.isAndroid) return _pickOpen();
+    if (!await _confirmDiscard()) return;
+    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf'], initialDirectory: place?.path ?? _startDir);
+    if (f == null) return;
+    await _run('Opening…', () async {
+      await s.openBytes(await f.readAsBytes(), f.name, path: f.path);
+      _afterOpen();
+    });
+  }
+
+  /// Save a copy into a cloud service (its folder, or the system picker on Android).
+  Future<void> _saveToCloud(CloudPlace? place) async {
+    await _endEdit();
+    if (s.pages.isEmpty) return;
+    Uint8List? bytes;
+    await _run('Building PDF…', () async => bytes = await buildPdf(s, s.pages));
+    if (bytes == null) return;
+    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final m = await openChannel.invokeMethod<Map>('createDocument', {'name': '$base.pdf', 'bytes': bytes});
+        if (m == null) return;
+        final where = Cloud.placeOf(uri: m['uri'] as String?);
+        _toast('Saved ${m['name']}${where == null ? '' : ' to ${where.provider.label}'}');
+      } catch (e) {
+        _toast('Couldn’t save: $e');
+      }
+      return;
+    }
+    final uri = await FilePicker.saveFile(
+        dialogTitle: place == null ? 'Save PDF' : 'Save to ${place.label}', fileName: '$base.pdf', bytes: bytes!, mimeType: 'application/pdf', initialDirectory: place?.path ?? _startDir);
+    if (uri == null) return;
+    if (uri.scheme == 'file') {
+      final f = File(uri.toFilePath());
+      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes!, flush: true);
+      final where = Cloud.placeOf(path: f.path);
+      _toast('Saved${where == null ? '' : ' to ${where.label} — it will sync to your other devices'}');
+    }
+  }
+
+  Widget _cloudMenu() {
+    final places = Cloud.places();
+    final android = !kIsWeb && Platform.isAndroid;
+    return PopupMenuButton<int>(
+      tooltip: 'Cloud storage: open from or save to OneDrive, Google Drive, iCloud Drive, Dropbox…',
+      icon: const Icon(Icons.cloud_outlined),
+      onSelected: (i) {
+        if (i == -1) _openFromCloud(null);
+        if (i == -2) _saveToCloud(null);
+        if (i >= 1000) _saveToCloud(places[i - 1000]);
+        if (i >= 0 && i < 1000) _openFromCloud(places[i]);
+        if (i == -3) {
+          showDialog<void>(
+              context: context,
+              builder: (c) => AlertDialog(
+                  title: const Text('Cloud storage'),
+                  content: Text(Cloud.setupHelp()),
+                  actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))]));
+        }
+      },
+      itemBuilder: (_) => [
+        if (android) ...[
+          const PopupMenuItem(value: -1, child: ListTile(dense: true, leading: Icon(Icons.folder_open), title: Text('Open from cloud…'))),
+          if (s.hasDoc) const PopupMenuItem(value: -2, child: ListTile(dense: true, leading: Icon(Icons.cloud_upload_outlined), title: Text('Save a copy to cloud…'))),
+        ] else ...[
+          for (var i = 0; i < places.length; i++)
+            PopupMenuItem(value: i, child: ListTile(dense: true, leading: Icon(places[i].provider.icon, color: places[i].provider.color), title: Text('Open from ${places[i].label}'))),
+          if (s.hasDoc) ...[
+            if (places.isNotEmpty) const PopupMenuDivider(),
+            for (var i = 0; i < places.length; i++)
+              PopupMenuItem(
+                  value: 1000 + i,
+                  child: ListTile(dense: true, leading: Icon(Icons.cloud_upload_outlined, color: places[i].provider.color), title: Text('Save a copy to ${places[i].label}'))),
+          ],
+          if (places.isEmpty) const PopupMenuItem(enabled: false, child: Text('No cloud folders found on this computer')),
+        ],
+        const PopupMenuDivider(),
+        const PopupMenuItem(value: -3, child: ListTile(dense: true, leading: Icon(Icons.help_outline), title: Text('Add a cloud service…'))),
+      ],
+    );
   }
 
   // ---------- opening ----------
@@ -275,6 +373,24 @@ class _HomeState extends State<Home> {
 
   Future<void> _pickOpen() async {
     if (!await _confirmDiscard()) return;
+    if (!kIsWeb && Platform.isAndroid) {
+      // the system picker reaches Google Drive, OneDrive, Dropbox and the phone itself;
+      // documents opened this way are saved straight back where they came from
+      Map? m;
+      try {
+        m = await openChannel.invokeMethod<Map>('openDocument');
+      } catch (_) {
+        m = null;
+      }
+      if (m != null && m['bytes'] is Uint8List) {
+        await _run('Opening…', () async {
+          await s.openBytes(m!['bytes'] as Uint8List, (m['name'] ?? 'document.pdf').toString(), uri: m['uri']?.toString());
+          _afterOpen();
+        });
+        return;
+      }
+      if (m != null) return;
+    }
     final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf'], initialDirectory: _startDir);
     if (f == null) return;
     await _run('Opening…', () async {
@@ -328,7 +444,8 @@ class _HomeState extends State<Home> {
       if (target.path != null) {
         await File(target.path!).writeAsBytes(bytes!, flush: true);
         s.changed = false;
-        _toast('Saved ${target.name}');
+        final where = Cloud.placeOf(path: target.path);
+        _toast('Saved ${target.name}${where == null ? '' : ' to ${where.label} — it will sync to your other devices'}');
         return;
       }
       if (target.uri != null) {
@@ -336,7 +453,8 @@ class _HomeState extends State<Home> {
           final ok = await openChannel.invokeMethod<bool>('saveToUri', {'uri': target.uri, 'bytes': bytes});
           if (ok == true) {
             s.changed = false;
-            _toast('Saved ${target.name}');
+            final where = Cloud.placeOf(uri: target.uri);
+            _toast('Saved ${target.name}${where == null ? '' : ' to ${where.provider.label}'}');
             return;
           }
         } catch (_) {}
@@ -1599,6 +1717,7 @@ class _HomeState extends State<Home> {
             if (has) IconButton(tooltip: 'Export to Word, PowerPoint, Excel, text, HTML or images…', onPressed: _export, icon: const Icon(Icons.ios_share)),
             if (has) IconButton(tooltip: 'Sign digitally with a Digital ID…', onPressed: _signDigitally, icon: const Icon(Icons.verified_outlined)),
             if (has) _protectionButton(),
+            _cloudMenu(),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),
             Tooltip(
               message: 'Normal: read, select & copy text, annotate.\nEditor: also change the PDF’s own text and pictures. (Ctrl+M)',
@@ -2405,7 +2524,12 @@ class _HomeState extends State<Home> {
         accent: accent,
         onPick: _pickOpen,
         onOpen: _openRecent,
-        onOpenNewTab: (r) => host!.openInNewTab(path: r.openable, name: r.name),
+        onOpenNewTab: (r) async {
+          final got = await _readRecent(r);
+          if (got == null) return _toast('That file can’t be opened any more');
+          await host!.openInNewTab(bytes: got.$1, name: r.name, path: r.path, uri: got.$2);
+        },
+        onOpenFrom: _openFromCloud,
       );
     }
     if (!s.hasDoc) {

@@ -75,6 +75,16 @@ class _PdfEditorAppState extends State<PdfEditorApp> implements TabHost {
 
   @override
   Future<void> openInNewTab({String? path, Uint8List? bytes, String? name, String? uri}) async {
+    if (path == null && bytes == null && !kIsWeb && Platform.isAndroid) {
+      // system picker: phone storage, Google Drive, OneDrive, Dropbox… (saved back in place)
+      try {
+        final m = await openChannel.invokeMethod<Map>('openDocument');
+        if (m == null || m['bytes'] is! Uint8List) return;
+        bytes = m['bytes'] as Uint8List;
+        name = (m['name'] ?? 'document.pdf').toString();
+        uri = m['uri']?.toString();
+      } catch (_) {}
+    }
     if (path == null && bytes == null) {
       final d = _recents.lastDir;
       final f = await FilePicker.pickFile(

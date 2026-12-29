@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'cloud.dart';
 import 'state.dart';
 
 /// The release this build came from (set by the build, e.g. "0.1.39").
@@ -94,9 +95,10 @@ class Protection {
 // ---------------------------------------------------------------------------
 
 class RecentDoc {
-  RecentDoc({required this.name, this.path, this.copy, required this.time, this.pages = 0, this.size = 0, this.locked = false, this.thumb});
+  RecentDoc({required this.name, this.path, this.copy, this.uri, required this.time, this.pages = 0, this.size = 0, this.locked = false, this.thumb});
   final String name;
   final String? path; // the file on disk (desktop)
+  final String? uri; // Android: the document in its app (e.g. Google Drive), reopened and saved in place
   final String? copy; // the app's own copy (Android, where files have no stable path)
   final DateTime time;
   final int pages, size;
@@ -105,13 +107,15 @@ class RecentDoc {
 
   String? get openable => path ?? copy;
   String get folder => path == null ? '' : File(path!).parent.path;
-  bool get exists => openable != null && File(openable!).existsSync();
+  bool get exists => uri != null || (openable != null && File(openable!).existsSync());
+  CloudPlace? get cloud => Cloud.placeOf(path: path, uri: uri);
 
-  Map<String, dynamic> toJson() => {'name': name, 'path': path, 'copy': copy, 'time': time.millisecondsSinceEpoch, 'pages': pages, 'size': size, 'locked': locked, 'thumb': thumb};
+  Map<String, dynamic> toJson() => {'name': name, 'path': path, 'copy': copy, 'uri': uri, 'time': time.millisecondsSinceEpoch, 'pages': pages, 'size': size, 'locked': locked, 'thumb': thumb};
   static RecentDoc fromJson(Map<String, dynamic> j) => RecentDoc(
       name: j['name'] as String? ?? 'document.pdf',
       path: j['path'] as String?,
       copy: j['copy'] as String?,
+      uri: j['uri'] as String?,
       time: DateTime.fromMillisecondsSinceEpoch(j['time'] as int? ?? 0),
       pages: j['pages'] as int? ?? 0,
       size: j['size'] as int? ?? 0,
@@ -167,8 +171,8 @@ class Recents extends ChangeNotifier {
     }
     final key = (path ?? '${src.name}:${src.original.length}').hashCode.toUnsigned(32).toRadixString(16);
     String? copy;
-    if (path == null) {
-      // no lasting path (Android content): keep a copy so it can be reopened from the list
+    if (path == null && src.uri == null) {
+      // no lasting path or address: keep a copy so it can be reopened from the list
       final d = await _dir('recent');
       if (d != null) {
         copy = '${d.path}${Platform.pathSeparator}$key-${src.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')}';
@@ -201,13 +205,15 @@ class Recents extends ChangeNotifier {
     } catch (e) {
       debugPrint('thumbnail: $e');
     }
-    items.removeWhere((r) => (path != null && r.path == path) || (path == null && r.name == src.name && r.size == src.original.length));
+    items.removeWhere((r) =>
+        (path != null && r.path == path) || (src.uri != null && r.uri == src.uri) || (path == null && src.uri == null && r.name == src.name && r.size == src.original.length));
     items.insert(
         0,
         RecentDoc(
             name: src.name,
             path: path,
             copy: copy,
+            uri: src.uri,
             time: DateTime.now(),
             pages: src.doc.pages.length,
             size: src.original.length,
@@ -307,6 +313,10 @@ class TabStrip extends StatelessWidget {
                           padding: const EdgeInsets.only(left: 10, right: 2),
                           child: Row(mainAxisSize: MainAxisSize.min, children: [
                             Icon(s.hasDoc ? (locked ? Icons.lock_outline : Icons.picture_as_pdf_outlined) : Icons.home_outlined, size: 15, color: locked ? Colors.amber.shade800 : null),
+                            if (s.sources.isNotEmpty && Cloud.placeOf(path: s.sources.first.path, uri: s.sources.first.uri) != null)
+                              Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: CloudBadge(Cloud.placeOf(path: s.sources.first.path, uri: s.sources.first.uri)!, compact: true)),
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
@@ -360,8 +370,10 @@ class TabStrip extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class StartPage extends StatefulWidget {
-  const StartPage({super.key, required this.recents, required this.onOpen, required this.onPick, required this.onOpenNewTab, this.accent});
+  const StartPage({super.key, required this.recents, required this.onOpen, required this.onPick, required this.onOpenNewTab, this.accent, this.onOpenFrom});
   final Recents recents;
+  /// Open a file from a cloud service (a folder on computers; null = the system picker on Android).
+  final void Function(CloudPlace? place)? onOpenFrom;
   final Future<void> Function(RecentDoc r) onOpen;
   final Future<void> Function(RecentDoc r) onOpenNewTab;
   final VoidCallback onPick;
@@ -397,6 +409,52 @@ class _StartPageState extends State<StartPage> {
     return '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
   }
 
+  Widget _cloudRow(BuildContext context) {
+    final places = Cloud.places();
+    final android = !kIsWeb && Platform.isAndroid;
+    return Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+      Text('Cloud storage:', style: Theme.of(context).textTheme.titleSmall),
+      if (android)
+        ActionChip(
+          avatar: const Icon(Icons.cloud_outlined, size: 18),
+          label: const Text('Google Drive, OneDrive, Dropbox…'),
+          tooltip: 'Open a PDF from any cloud app; saving puts it straight back',
+          onPressed: () => widget.onOpenFrom!(null),
+        ),
+      for (final p in places)
+        ActionChip(
+          avatar: Icon(p.provider.icon, size: 18, color: p.provider.color),
+          label: Text(p.label),
+          tooltip: 'Open a PDF from ${p.label}\n${p.path}',
+          onPressed: () => widget.onOpenFrom!(p),
+        ),
+      if (!android && places.isEmpty) const Text('none found on this computer'),
+      IconButton(
+        tooltip: 'Add a cloud service',
+        icon: const Icon(Icons.help_outline, size: 18),
+        onPressed: () => showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Cloud storage'),
+            content: Text(
+                '${Cloud.setupHelp()}\n\nDocuments opened from a cloud service are saved straight back to it; the service syncs the change to your other devices.'),
+            actions: [
+              if (!android)
+                TextButton(
+                    onPressed: () {
+                      Cloud.places(refresh: true);
+                      Navigator.pop(c);
+                      setState(() {});
+                    },
+                    child: const Text('Look again')),
+              FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK')),
+            ],
+          ),
+        ),
+      ),
+    ]);
+  }
+
   String _size(int b) => b > 1 << 20 ? '${(b / (1 << 20)).toStringAsFixed(1)} MB' : '${(b / 1024).ceil()} KB';
 
   @override
@@ -428,6 +486,10 @@ class _StartPageState extends State<StartPage> {
                 padding: const EdgeInsets.only(top: 6, left: 52),
                 child: Text('Opens in: ${widget.recents.lastDir}', style: Theme.of(context).textTheme.bodySmall, overflow: TextOverflow.ellipsis),
               ),
+            if (widget.onOpenFrom != null) ...[
+              const SizedBox(height: 14),
+              _cloudRow(context),
+            ],
             const SizedBox(height: 14),
             if (widget.recents.items.isNotEmpty)
               Row(children: [
@@ -465,6 +527,7 @@ class _StartPageState extends State<StartPage> {
                           title: Row(children: [
                             if (r.locked) Padding(padding: const EdgeInsets.only(right: 4), child: Icon(Icons.lock_outline, size: 16, color: Colors.amber.shade800)),
                             Flexible(child: Text(r.name, overflow: TextOverflow.ellipsis)),
+                            if (r.cloud != null) Padding(padding: const EdgeInsets.only(left: 6), child: CloudBadge(r.cloud!)),
                           ]),
                           subtitle: Text(
                             [

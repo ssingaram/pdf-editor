@@ -1,5 +1,6 @@
 package sg.tsk.pdf_editor
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -9,10 +10,19 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 // Receives PDFs from "Open with" (ACTION_VIEW) and "Share" (ACTION_SEND) and
-// hands them to Flutter on the "pdf_editor/open" channel.
+// hands them to Flutter on the "pdf_editor/open" channel. Also opens and saves
+// documents through the system document picker, so files in Google Drive,
+// OneDrive, Dropbox and other cloud apps can be edited where they are.
 class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var pending: Map<String, Any>? = null
+    private var pickResult: MethodChannel.Result? = null
+    private var createBytes: ByteArray? = null
+
+    companion object {
+        const val OPEN_DOC = 4101
+        const val CREATE_DOC = 4102
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -27,9 +37,79 @@ class MainActivity : FlutterActivity() {
                     val bytes = call.argument<ByteArray>("bytes")
                     result.success(if (uri != null && bytes != null) writeUri(Uri.parse(uri), bytes) else false)
                 }
+                "openDocument" -> {
+                    pickResult?.success(null)
+                    pickResult = result
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/pdf"
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    }
+                    try { startActivityForResult(i, OPEN_DOC) } catch (e: Exception) { pickResult = null; result.error("nopicker", e.message, null) }
+                }
+                "createDocument" -> {
+                    pickResult?.success(null)
+                    pickResult = result
+                    createBytes = call.argument<ByteArray>("bytes")
+                    val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_TITLE, call.argument<String>("name") ?: "document.pdf")
+                    }
+                    try { startActivityForResult(i, CREATE_DOC) } catch (e: Exception) { pickResult = null; result.error("nopicker", e.message, null) }
+                }
+                "readUri" -> {
+                    val uri = call.argument<String>("uri")
+                    result.success(if (uri == null) null else readUri(Uri.parse(uri)))
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != OPEN_DOC && requestCode != CREATE_DOC) return
+        val r = pickResult ?: return
+        pickResult = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) { r.success(null); return }
+        keep(uri)
+        if (requestCode == OPEN_DOC) {
+            r.success(readUri(uri))
+        } else {
+            val ok = createBytes?.let { writeUri(uri, it) } ?: false
+            createBytes = null
+            r.success(if (ok) mapOf("uri" to uri.toString(), "name" to nameOf(uri)) else null)
+        }
+    }
+
+    // keep access after restarts (so recent cloud files reopen and save in place)
+    private fun keep(uri: Uri) {
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: Exception) {
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        }
+    }
+
+    private fun nameOf(uri: Uri): String {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "document.pdf"
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.let { name = it }
+            }
+        } catch (_: Exception) {}
+        if (!name.lowercase().endsWith(".pdf")) name += ".pdf"
+        return name
+    }
+
+    private fun readUri(uri: Uri): Map<String, Any>? = try {
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        if (bytes == null) null else mapOf("name" to nameOf(uri), "bytes" to bytes, "uri" to uri.toString(), "provider" to (uri.authority ?: ""))
+    } catch (e: Exception) {
+        null
     }
 
     override fun onNewIntent(intent: Intent) {
