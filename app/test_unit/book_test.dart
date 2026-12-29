@@ -90,10 +90,6 @@ void main() {
         await s.openPath('test_unit/fixtures/books/$n');
         await s.ready();
         print('BOOK $n ${s.pages.length} pages in ${w.elapsedMilliseconds} ms, ${s.sources.first.bytes.length} bytes, missing "${s.missingChars}"');
-        final o = base64.encode(s.sources.first.bytes);
-        for (var i = 0; i < o.length; i += 3000) {
-          print('B64 $n ${o.substring(i, i + 3000 > o.length ? o.length : i + 3000)}');
-        }
         expect(s.pages, isNotEmpty);
         expect(s.saveTarget, isNull, reason: 'the book itself is never overwritten');
         if (n == 'comic.cbz') expect([for (final p in s.pages) s.viewSize(p).width > s.viewSize(p).height], [false, true, false]);
