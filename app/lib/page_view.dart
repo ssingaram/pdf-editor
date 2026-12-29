@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as imgp;
 import 'package:flutter/services.dart';
@@ -106,6 +106,15 @@ class PageRenderer {
       debugPrint('render failed: $e');
       return null;
     }
+  }
+
+  /// Forget unfinished work of an earlier test, whose clock has stopped.
+  @visibleForTesting
+  static void reset() {
+    clear();
+    _jobs.clear();
+    _queue.clear();
+    _running = 0;
   }
 
   static void clear() {

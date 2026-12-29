@@ -116,6 +116,7 @@ void main() {
   });
 
   testWidgets('jumping through a long document keeps every shown page intact', (tester) async {
+    PageRenderer.reset();
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     final s = EditorState();
@@ -130,8 +131,12 @@ void main() {
     for (final at in [0.0, .5, 1.0, .2, 0.0]) {
       c.jumpTo(c.position.maxScrollExtent * at);
       await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
-      await tester.pump();
+      bool shown() => tester.widgetList<RawImage>(find.descendant(of: find.byType(PageWidget), matching: find.byType(RawImage))).where((i) => i.image != null).length >= find.byType(PageWidget).evaluate().length;
+      for (var i = 0; i < 40 && !shown(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+        await tester.pump();
+      }
+      expect(shown(), isTrue, reason: 'pages at $at are drawn');
       expect(tester.takeException(), isNull);
       expect(find.byType(PageWidget).evaluate().length, lessThan(8));
     }

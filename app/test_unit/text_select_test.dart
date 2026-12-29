@@ -20,6 +20,7 @@ void main() {
   Future<(EditorState, Offset)> open(WidgetTester tester, [String file = 'chrome.pdf']) async {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
+    PageRenderer.reset();
     final s = EditorState();
     // installed fonts (as the app does at start-up, here outside the test clock)
     await tester.runAsync(() async {

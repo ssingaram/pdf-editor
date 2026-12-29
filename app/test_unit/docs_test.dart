@@ -98,6 +98,7 @@ void main() {
       await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
       await tester.pump();
     }
+    await tester.pump();
     expect(find.text('Recent documents'), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'chrome.pdf'), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'img.pdf'), findsOneWidget);
