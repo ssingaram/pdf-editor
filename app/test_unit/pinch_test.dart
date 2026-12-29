@@ -58,6 +58,9 @@ void main() {
     final a = await tester.startGesture(mid - const Offset(0, 40), pointer: 1);
     final b = await tester.startGesture(mid + const Offset(0, 40), pointer: 2);
     await tester.pump();
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50)); // text of the shown pages finishes loading
+    }
     s.addListener(() => rebuilds++);
     for (var i = 1; i <= 30; i++) {
       final off = Offset(0, 40 + i * 4);
