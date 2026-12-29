@@ -21,6 +21,9 @@ dependencies:
   basic_utils: ^5.8.2
   archive: any
   pointycastle: any
+  crypto: any
+  url_launcher: any
+  flutter_secure_storage: '>=10.0.0 <12.0.0'
 
 dev_dependencies:
   flutter_test:

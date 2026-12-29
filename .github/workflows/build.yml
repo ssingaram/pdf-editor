@@ -29,6 +29,10 @@ concurrency:
 
 env:
   APP_VERSION: 0.1.${{ github.run_number }}
+  # the app's registration with Microsoft and Google (CLOUD-SETUP.md); empty: typed in inside the app
+  ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+  GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
 
 jobs:
   analyze:
@@ -57,7 +61,7 @@ jobs:
       - run: flutter create --platforms=android --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python3 ci/patch_platforms.py android
       - run: flutter pub get && dart run flutter_launcher_icons -f icons/android.yaml
-      - run: flutter build apk --release --build-name=$APP_VERSION --build-number=${{ github.run_number }} --dart-define=APP_VERSION=$APP_VERSION
+      - run: flutter build apk --release --build-name=$APP_VERSION --build-number=${{ github.run_number }} "--dart-define=APP_VERSION=$APP_VERSION" "--dart-define=ONEDRIVE_CLIENT_ID=$ONEDRIVE_CLIENT_ID" "--dart-define=GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID" "--dart-define=GOOGLE_CLIENT_SECRET=$GOOGLE_CLIENT_SECRET"
       - run: cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/PDF-Editor-Android-$APP_VERSION.apk"
       - uses: actions/upload-artifact@v5
         with: { name: android, path: PDF-Editor-Android-*.apk }
@@ -74,7 +78,7 @@ jobs:
       - run: flutter create --platforms=windows --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python ci/patch_platforms.py windows
       - run: flutter pub get; dart run flutter_launcher_icons -f icons/windows.yaml
-      - run: flutter build windows --release --build-name=$env:APP_VERSION --build-number=${{ github.run_number }} --dart-define=APP_VERSION=$APP_VERSION
+      - run: flutter build windows --release --build-name=$env:APP_VERSION --build-number=${{ github.run_number }} "--dart-define=APP_VERSION=$env:APP_VERSION" "--dart-define=ONEDRIVE_CLIENT_ID=$env:ONEDRIVE_CLIENT_ID" "--dart-define=GOOGLE_CLIENT_ID=$env:GOOGLE_CLIENT_ID" "--dart-define=GOOGLE_CLIENT_SECRET=$env:GOOGLE_CLIENT_SECRET"
       - name: Installer and portable zip
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -97,7 +101,7 @@ jobs:
       - run: flutter create --platforms=macos --org sg.tsk --project-name pdf_editor --no-pub .
       - run: python3 ci/patch_platforms.py macos
       - run: flutter pub get && dart run flutter_launcher_icons -f icons/macos.yaml
-      - run: flutter build macos --release --build-name=$APP_VERSION --build-number=${{ github.run_number }} --dart-define=APP_VERSION=$APP_VERSION
+      - run: flutter build macos --release --build-name=$APP_VERSION --build-number=${{ github.run_number }} "--dart-define=APP_VERSION=$APP_VERSION" "--dart-define=ONEDRIVE_CLIENT_ID=$ONEDRIVE_CLIENT_ID" "--dart-define=GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID" "--dart-define=GOOGLE_CLIENT_SECRET=$GOOGLE_CLIENT_SECRET"
       - name: Zip app
         run: |
           cd build/macos/Build/Products/Release

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'cloud_accounts.dart';
+
 /// A cloud storage service whose files this device can reach: on computers the
 /// folder its sync app keeps (OneDrive, Google Drive for desktop, iCloud Drive,
 /// Dropbox, Box); on Android, through the system document picker.
@@ -178,6 +180,7 @@ class Cloud {
       }
       return null;
     }
+    if (CloudAccounts.isCloud(uri)) return CloudAccounts.instance.placeOf(uri!);
     if (uri != null) {
       final a = Uri.tryParse(uri)?.authority.toLowerCase() ?? '';
       if (a.contains('com.google.android.apps.docs')) return const CloudPlace(CloudProvider.googleDrive, '');
@@ -192,13 +195,13 @@ class Cloud {
   /// Help for adding a service that isn't on this device yet.
   static String setupHelp() {
     if (!kIsWeb && Platform.isAndroid) {
-      return 'Install the Google Drive, OneDrive or Dropbox app and sign in. They then appear in the picker’s menu (☰) when you open or save, and files opened there are saved straight back.';
+      return 'Connect OneDrive or Google Drive to browse them here.\n\nOther services: install their app and sign in; they then appear in the menu (☰) of the phone’s file picker.';
     }
     if (!kIsWeb && Platform.isMacOS) {
-      return 'iCloud Drive: turn on in System Settings › Apple ID › iCloud. OneDrive, Google Drive and Dropbox: install their Mac apps and sign in. They then appear here.';
+      return 'Connect OneDrive or Google Drive to browse them here; nothing else needs installing.\n\nYou can also use folders kept by sync apps. iCloud Drive: turn on in System Settings › Apple ID › iCloud. OneDrive, Google Drive and Dropbox: install their Mac apps and sign in. They then appear here.';
     }
     if (!kIsWeb && Platform.isWindows) {
-      return 'OneDrive comes with Windows (sign in from the cloud icon in the taskbar). For Google Drive install “Google Drive for desktop”, for iCloud install “iCloud for Windows” from the Microsoft Store, for Dropbox its app. They then appear here.';
+      return 'Connect OneDrive or Google Drive to browse them here; nothing else needs installing.\n\nYou can also use folders kept by sync apps. OneDrive comes with Windows (sign in from the cloud icon in the taskbar). For Google Drive install “Google Drive for desktop”, for iCloud install “iCloud for Windows” from the Microsoft Store, for Dropbox its app. They then appear here.';
     }
     return 'Sync a cloud service to a folder (e.g. with the onedrive client, rclone or Insync) in your home folder: ~/OneDrive, ~/GoogleDrive, ~/Dropbox.';
   }

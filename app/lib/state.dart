@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import 'docs.dart';
+import 'cloud_accounts.dart';
 import 'doc_worker.dart';
 import 'files.dart';
 import 'fonts.dart';
@@ -414,13 +415,17 @@ class FieldInfo {
 class SourceDoc {
   SourceDoc(
       {required this.name, required this.bytes, required this.doc, this.path, this.uri, this.fields = const [], Uint8List? original, this.protection = Protection.none})
-      : original = original ?? bytes;
+      : original = original ?? bytes,
+        cloudRev = CloudAccounts.instance.revOf(uri);
   final String name;
   /// The file as it was on disk (still encrypted if it was protected); [bytes] is the unlocked copy.
   final Uint8List original;
   final Protection protection;
   final String? path; // desktop file path
-  final String? uri; // Android content URI
+  final String? uri; // Android content URI, or a document in a connected cloud account
+
+  /// The cloud document's content when it was opened or last saved from here.
+  String cloudRev;
   final Uint8List bytes;
   final px.PdfDocument doc;
   List<FieldInfo> fields;

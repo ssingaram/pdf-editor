@@ -34,6 +34,9 @@ void onTransferProgress(dynamic a) {
   if (a is Map && fileProgress.value != null) fileProgress.value = progressText((a['done'] as num?)?.toInt() ?? 0, (a['total'] as num?)?.toInt() ?? 0);
 }
 
+/// Stops the transfer now running (null when it can't be stopped).
+VoidCallback? cancelAction;
+
 void cancelTransfer() {
   if (isAndroid) openChannel.invokeMethod<void>('cancelRead').catchError((_) {});
 }
@@ -64,6 +67,7 @@ Future<PickedPdf?> fromAndroid(dynamic m) async {
 /// Open [uri] in the app it belongs to (Google Drive, OneDrive…), or ask for a
 /// document with the system picker when it is null. Null: cancelled.
 Future<PickedPdf?> androidOpen([String? uri]) async {
+  cancelAction = cancelTransfer;
   fileProgress.value = 'Getting the file…';
   try {
     return await fromAndroid(await openChannel.invokeMethod<Map>(uri == null ? 'openDocument' : 'readUri', {'uri': uri}));
@@ -72,6 +76,7 @@ Future<PickedPdf?> androidOpen([String? uri]) async {
     if (e.code == 'nopicker') rethrow;
     throw FileProblem(e.message ?? 'The file couldn’t be opened');
   } finally {
+    cancelAction = null;
     fileProgress.value = null;
   }
 }

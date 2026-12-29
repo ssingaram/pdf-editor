@@ -11,6 +11,7 @@ import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cloud.dart';
+import 'cloud_accounts.dart';
 import 'state.dart';
 
 /// The release this build came from (set by the build, e.g. "0.1.39").
@@ -385,10 +386,12 @@ class TabStrip extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class StartPage extends StatefulWidget {
-  const StartPage({super.key, required this.recents, required this.onOpen, required this.onPick, required this.onOpenNewTab, this.accent, this.onOpenFrom});
+  const StartPage({super.key, required this.recents, required this.onOpen, required this.onPick, required this.onOpenNewTab, this.accent, this.onOpenFrom, this.onOpenAccount, this.onConnect});
   final Recents recents;
   /// Open a file from a cloud service (a folder on computers; null = the system picker on Android).
   final void Function(CloudPlace? place)? onOpenFrom;
+  final void Function(CloudAccount account)? onOpenAccount;
+  final void Function(CloudKind kind)? onConnect;
   final Future<void> Function(RecentDoc r) onOpen;
   final Future<void> Function(RecentDoc r) onOpenNewTab;
   final VoidCallback onPick;
@@ -406,6 +409,7 @@ class _StartPageState extends State<StartPage> {
     super.initState();
     widget.recents.addListener(_changed);
     Cloud.found.addListener(_changed);
+    CloudAccounts.instance.addListener(_changed);
     widget.recents.check();
   }
 
@@ -413,6 +417,7 @@ class _StartPageState extends State<StartPage> {
   void dispose() {
     widget.recents.removeListener(_changed);
     Cloud.found.removeListener(_changed);
+    CloudAccounts.instance.removeListener(_changed);
     super.dispose();
   }
 
@@ -432,21 +437,35 @@ class _StartPageState extends State<StartPage> {
     final android = !kIsWeb && Platform.isAndroid;
     return Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
       Text('Cloud storage:', style: Theme.of(context).textTheme.titleSmall),
+      for (final a in CloudAccounts.instance.accounts)
+        ActionChip(
+          avatar: Icon(a.kind.provider.icon, size: 18, color: a.kind.provider.color),
+          label: Text(a.label),
+          tooltip: 'Open a PDF from ${a.label}',
+          onPressed: () => widget.onOpenAccount?.call(a),
+        ),
+      for (final k in CloudKind.values)
+        if (!CloudAccounts.instance.accounts.any((a) => a.kind == k))
+          ActionChip(
+            avatar: Icon(k.provider.icon, size: 18, color: k.provider.color),
+            label: Text('Connect ${k.label}'),
+            tooltip: 'Sign in to ${k.label} to open and save PDFs there',
+            onPressed: () => widget.onConnect?.call(k),
+          ),
       if (android)
         ActionChip(
           avatar: const Icon(Icons.cloud_outlined, size: 18),
-          label: const Text('Google Drive, OneDrive, Dropbox…'),
+          label: const Text('Other cloud apps…'),
           tooltip: 'Open a PDF from any cloud app; saving puts it straight back',
           onPressed: () => widget.onOpenFrom!(null),
         ),
       for (final p in places)
         ActionChip(
           avatar: Icon(p.provider.icon, size: 18, color: p.provider.color),
-          label: Text(p.label),
+          label: Text('${p.label} folder'),
           tooltip: 'Open a PDF from ${p.label}\n${p.path}',
           onPressed: () => widget.onOpenFrom!(p),
         ),
-      if (!android && places.isEmpty) const Text('none found on this computer'),
       IconButton(
         tooltip: 'Add a cloud service',
         icon: const Icon(Icons.help_outline, size: 18),

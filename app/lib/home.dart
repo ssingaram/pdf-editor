@@ -15,6 +15,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'docs.dart';
 import 'cloud.dart';
+import 'cloud_accounts.dart';
+import 'cloud_ui.dart';
 import 'convert.dart';
 import 'export.dart';
 import 'signatures.dart';
@@ -54,6 +56,7 @@ class _HomeState extends State<Home> {
     s.addListener(_onState);
     fileProgress.addListener(_redraw);
     Cloud.found.addListener(_redraw);
+    CloudAccounts.instance.addListener(_redraw);
     _scroll.addListener(_trackPage);
     _scroll.addListener(() => s.scrollOffset = _scroll.offset);
     s.askPassword = _askPassword;
@@ -69,6 +72,7 @@ class _HomeState extends State<Home> {
     s.removeListener(_onState);
     fileProgress.removeListener(_redraw);
     Cloud.found.removeListener(_redraw);
+    CloudAccounts.instance.removeListener(_redraw);
     super.dispose();
   }
 
@@ -221,6 +225,7 @@ class _HomeState extends State<Home> {
 
   /// A recent document's bytes (from its cloud app on Android when it has an address).
   Future<(Uint8List, String?)> _readRecent(RecentDoc r) async {
+    if (CloudAccounts.isCloud(r.uri)) return ((await CloudAccounts.instance.open(r.uri!)).bytes!, r.uri);
     if (r.uri != null && isAndroid) {
       final f = await androidOpen(r.uri);
       if (f?.bytes == null) throw const FileProblem('Opening was cancelled');
@@ -252,16 +257,102 @@ class _HomeState extends State<Home> {
     });
   }
 
+  /// Sign in to a cloud service, then show its files.
+  Future<void> _connect(CloudKind k) async {
+    final a = await connectCloud(context, k);
+    if (a != null && mounted) await _openFromAccount(a);
+  }
+
+  Future<void> _openFromAccount(CloudAccount a) async {
+    final i = await pickFromCloud(context, a);
+    if (i == null || !mounted) return;
+    if (!await _confirmDiscard()) return;
+    // the account may have been signed in to again while browsing: its address stays the same
+    await _run('Opening…', () async {
+      final f = await CloudAccounts.instance.open(CloudAccounts.uriOf(a, i.id));
+      await s.openBytes(f.bytes!, f.name, uri: f.uri);
+      _afterOpen();
+    });
+  }
+
+  /// Save a copy into a connected account.
+  Future<bool> _saveToAccount(CloudAccount a, {Uint8List? ready}) async {
+    await _endEdit();
+    if (s.pages.isEmpty) return false;
+    var bytes = ready;
+    if (bytes == null) {
+      await _run('Building PDF…', () async => bytes = await buildPdf(s, s.pages));
+      if (bytes == null) return false;
+    }
+    if (!mounted) return false;
+    final t = await pickCloudTarget(context, a, '${s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')}.pdf');
+    if (t == null) return false;
+    var ok = false;
+    await _run('Saving…', () async {
+      final r = t.replace;
+      if (r == null) {
+        await CloudAccounts.instance.create(a, t.folder, t.name, bytes!);
+      } else {
+        await CloudAccounts.instance.save(CloudAccounts.uriOf(a, r.id), bytes!, rev: r.rev);
+      }
+      ok = true;
+      _toast('Saved ${t.name} to ${a.kind.label}');
+    });
+    return ok;
+  }
+
+  /// Save over the cloud document this one was opened from.
+  Future<bool> _saveBack(SourceDoc d, Uint8List bytes) async {
+    var ok = false, conflict = false;
+    Future<void> put(String rev) => _run('Saving…', () async {
+          try {
+            await CloudAccounts.instance.save(d.uri!, bytes, rev: rev);
+            d.cloudRev = CloudAccounts.instance.revOf(d.uri);
+            ok = true;
+          } on CloudConflict {
+            conflict = true;
+          }
+        });
+    await put(d.cloudRev);
+    if (conflict && mounted) {
+      final r = await showDialog<String>(
+          context: context,
+          builder: (c) => AlertDialog(
+                title: const Text('Changed in the cloud'),
+                content: Text('“${d.name}” was changed somewhere else after you opened it. Replacing it overwrites that change.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+                  TextButton(onPressed: () => Navigator.pop(c, 'replace'), child: const Text('Replace')),
+                  FilledButton(onPressed: () => Navigator.pop(c, 'copy'), child: const Text('Save a copy')),
+                ],
+              ));
+      if (r == 'replace') await put('');
+      if (r == 'copy') {
+        final u = Uri.parse(d.uri!);
+        final a = CloudAccounts.instance.accounts.where((x) => x.kind.name == u.host && x.id == u.pathSegments.first).firstOrNull;
+        if (a != null) await _saveToAccount(a, ready: bytes);
+        return false;
+      }
+    }
+    if (ok) _toast('Saved ${d.name} to ${Cloud.placeOf(uri: d.uri)?.provider.label ?? 'the cloud'}');
+    return ok;
+  }
+
   Widget _cloudMenu() {
+    final accounts = CloudAccounts.instance.accounts;
     final places = Cloud.places();
     final android = !kIsWeb && Platform.isAndroid;
     return PopupMenuButton<int>(
       tooltip: 'Cloud storage: open from or save to OneDrive, Google Drive, iCloud Drive, Dropbox…',
       icon: const Icon(Icons.cloud_outlined),
       onSelected: (i) {
+        if (i >= 3000) _saveToAccount(accounts[i - 3000]);
+        if (i >= 2000 && i < 3000) _openFromAccount(accounts[i - 2000]);
+        if (i <= -10) _connect(CloudKind.values[-10 - i]);
+        if (i == -4) cloudAccountsDialog(context);
         if (i == -1) _openFromCloud(null);
         if (i == -2) _saveToCloud(null);
-        if (i >= 1000) _saveToCloud(places[i - 1000]);
+        if (i >= 1000 && i < 2000) _saveToCloud(places[i - 1000]);
         if (i >= 0 && i < 1000) _openFromCloud(places[i]);
         if (i == -3) {
           showDialog<void>(
@@ -273,23 +364,30 @@ class _HomeState extends State<Home> {
         }
       },
       itemBuilder: (_) => [
+        for (var i = 0; i < accounts.length; i++) ...[
+          PopupMenuItem(value: 2000 + i, child: ListTile(dense: true, leading: Icon(accounts[i].kind.provider.icon, color: accounts[i].kind.provider.color), title: Text('Open from ${accounts[i].label}'))),
+          if (s.hasDoc) PopupMenuItem(value: 3000 + i, child: ListTile(dense: true, leading: Icon(Icons.cloud_upload_outlined, color: accounts[i].kind.provider.color), title: Text('Save a copy to ${accounts[i].label}'))),
+        ],
+        for (final k in CloudKind.values)
+          if (!accounts.any((a) => a.kind == k)) PopupMenuItem(value: -10 - k.index, child: ListTile(dense: true, leading: Icon(k.provider.icon, color: k.provider.color), title: Text('Connect ${k.label}…'))),
+        const PopupMenuItem(value: -4, child: ListTile(dense: true, leading: Icon(Icons.manage_accounts_outlined), title: Text('Cloud accounts…'))),
+        if (android || places.isNotEmpty) const PopupMenuDivider(),
         if (android) ...[
-          const PopupMenuItem(value: -1, child: ListTile(dense: true, leading: Icon(Icons.folder_open), title: Text('Open from cloud…'))),
-          if (s.hasDoc) const PopupMenuItem(value: -2, child: ListTile(dense: true, leading: Icon(Icons.cloud_upload_outlined), title: Text('Save a copy to cloud…'))),
+          const PopupMenuItem(value: -1, child: ListTile(dense: true, leading: Icon(Icons.folder_open), title: Text('Open from another cloud app…'))),
+          if (s.hasDoc) const PopupMenuItem(value: -2, child: ListTile(dense: true, leading: Icon(Icons.cloud_upload_outlined), title: Text('Save a copy to another cloud app…'))),
         ] else ...[
           for (var i = 0; i < places.length; i++)
-            PopupMenuItem(value: i, child: ListTile(dense: true, leading: Icon(places[i].provider.icon, color: places[i].provider.color), title: Text('Open from ${places[i].label}'))),
+            PopupMenuItem(value: i, child: ListTile(dense: true, leading: Icon(places[i].provider.icon, color: places[i].provider.color), title: Text('Open from ${places[i].label} folder'))),
           if (s.hasDoc) ...[
             if (places.isNotEmpty) const PopupMenuDivider(),
             for (var i = 0; i < places.length; i++)
               PopupMenuItem(
                   value: 1000 + i,
-                  child: ListTile(dense: true, leading: Icon(Icons.cloud_upload_outlined, color: places[i].provider.color), title: Text('Save a copy to ${places[i].label}'))),
+                  child: ListTile(dense: true, leading: Icon(Icons.cloud_upload_outlined, color: places[i].provider.color), title: Text('Save a copy to ${places[i].label} folder'))),
           ],
-          if (places.isEmpty) const PopupMenuItem(enabled: false, child: Text('No cloud folders found on this computer')),
         ],
         const PopupMenuDivider(),
-        const PopupMenuItem(value: -3, child: ListTile(dense: true, leading: Icon(Icons.help_outline), title: Text('Add a cloud service…'))),
+        const PopupMenuItem(value: -3, child: ListTile(dense: true, leading: Icon(Icons.help_outline), title: Text('Help with cloud storage'))),
       ],
     );
   }
@@ -422,6 +520,10 @@ class _HomeState extends State<Home> {
         _toast('Saved ${target.name}${where == null ? '' : ' to ${where.label} — it will sync to your other devices'}');
         return;
       }
+      if (CloudAccounts.isCloud(target.uri)) {
+        if (await _saveBack(target, bytes!)) s.changed = false;
+        return;
+      }
       if (target.uri != null) {
         try {
           var ok = false;
@@ -514,6 +616,8 @@ class _HomeState extends State<Home> {
     });
     try {
       await job();
+    } on CloudCancelled {
+      _toast('Cancelled');
     } catch (e, st) {
       debugPrint('$e\n$st');
       _toast(e is FileProblem ? e.message : 'Something went wrong: $e');
@@ -2575,6 +2679,8 @@ class _HomeState extends State<Home> {
           });
         },
         onOpenFrom: _openFromCloud,
+        onOpenAccount: _openFromAccount,
+        onConnect: _connect,
       );
     }
     if (!s.hasDoc) {
@@ -2789,7 +2895,7 @@ class _HomeState extends State<Home> {
                 Positioned.fill(
                   child: ColoredBox(
                     color: Colors.black26,
-                    child: Center(child: Card(child: Padding(padding: const EdgeInsets.all(20), child: Row(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(width: 16), Flexible(child: Text(fileProgress.value ?? _busyText)), if (isAndroid && fileProgress.value != null) const TextButton(onPressed: cancelTransfer, child: Text('Cancel'))])))),
+                    child: Center(child: Card(child: Padding(padding: const EdgeInsets.all(20), child: Row(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(width: 16), Flexible(child: Text(fileProgress.value ?? _busyText)), if (cancelAction != null) TextButton(onPressed: cancelAction, child: const Text('Cancel'))])))),
                   ),
                 ),
             ]),
