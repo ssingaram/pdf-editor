@@ -357,7 +357,7 @@ class TabStrip extends StatelessWidget {
               },
             ),
           ),
-          IconButton(tooltip: 'Open a PDF in a new tab (Ctrl+T)', iconSize: 18, onPressed: onNew, icon: const Icon(Icons.add)),
+          IconButton(tooltip: 'Open a PDF or e-book in a new tab (Ctrl+T)', iconSize: 18, onPressed: onNew, icon: const Icon(Icons.add)),
           const SizedBox(width: 8),
           Tooltip(
             message: 'About PDF Editor',
@@ -542,7 +542,7 @@ class _StartPageState extends State<StartPage> {
             const SizedBox(height: 10),
             Expanded(
               child: widget.recents.items.isEmpty
-                  ? const Center(child: Text('Documents you open will be listed here.\nYour files stay on this device.', textAlign: TextAlign.center))
+                  ? const Center(child: Text('Documents and e-books you open will be listed here.\nYour files stay on this device.', textAlign: TextAlign.center))
                   : ListView.separated(
                       itemCount: list.length,
                       separatorBuilder: (_, __) => const Divider(height: 1),

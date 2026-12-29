@@ -10,6 +10,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'book.dart';
 import 'cloud.dart';
 import 'files.dart';
 
@@ -427,6 +428,11 @@ class CloudAccounts extends ChangeNotifier {
 
   static const _gFields = 'id,name,mimeType,size,modifiedTime,headRevisionId,shortcutDetails(targetId,targetMimeType)';
   static const _gFolder = 'application/vnd.google-apps.folder', _gShortcut = 'application/vnd.google-apps.shortcut';
+  // e-books are often stored under a general type
+  static const _gTypes = [
+    'application/pdf', 'application/octet-stream', 'application/epub+zip', 'application/x-mobipocket-ebook', 'application/vnd.amazon.ebook', 'application/x-fictionbook+xml', 'application/x-fictionbook', //
+    'application/zip', 'application/x-zip-compressed', 'application/x-cbz', 'application/x-cbr', 'application/vnd.comicbook+zip', 'application/vnd.comicbook-rar', 'text/plain', 'text/html', 'text/xml', 'application/xml'
+  ];
   static const _msFields = 'id,name,size,file,folder,lastModifiedDateTime,cTag';
 
   static CloudItem _msItem(Map<String, dynamic> j) => CloudItem(
@@ -446,7 +452,7 @@ class CloudAccounts extends ChangeNotifier {
       type = '${cut['targetMimeType']}';
     }
     final name = '${j['name']}', folder = type == _gFolder;
-    if (!folder && type != 'application/pdf' && !name.toLowerCase().endsWith('.pdf')) return null;
+    if (!folder && type != 'application/pdf' && !isReadable(name)) return null;
     return CloudItem(
         id: id, name: name, folder: folder, size: int.tryParse('${j['size']}') ?? 0, modified: DateTime.tryParse('${j['modifiedTime']}'), rev: '${j['headRevisionId'] ?? ''}');
   }
@@ -467,7 +473,7 @@ class CloudAccounts extends ChangeNotifier {
         final j = await _get(a, url);
         for (final x in (j['value'] as List? ?? const []).cast<Map<String, dynamic>>()) {
           final i = _msItem(x);
-          if (search != null ? !i.folder && i.name.toLowerCase().endsWith('.pdf') : i.folder || i.name.toLowerCase().endsWith('.pdf')) out.add(i);
+          if (search != null ? !i.folder && isReadable(i.name) : i.folder || isReadable(i.name)) out.add(i);
         }
         url = j['@odata.nextLink'] as String?;
       }
@@ -477,7 +483,7 @@ class CloudAccounts extends ChangeNotifier {
     final q = [
       'trashed=false',
       if (search != null) "name contains '${esc(search)}'" else if (shared) 'sharedWithMe=true' else "'${esc(folder ?? 'root')}' in parents",
-      if (search != null) "(mimeType='application/pdf' or mimeType='application/octet-stream')" else "(mimeType='application/pdf' or mimeType='application/octet-stream' or mimeType='$_gFolder' or mimeType='$_gShortcut')",
+      "(${[..._gTypes, if (search == null) ...[_gFolder, _gShortcut]].map((t) => "mimeType='$t'").join(' or ')})",
     ].join(' and ');
     String? next;
     for (var n = 0; n < (search != null ? 1 : 20); n++) {
@@ -505,7 +511,7 @@ class CloudAccounts extends ChangeNotifier {
     final e = Uri.encodeComponent(id);
     return a.kind == CloudKind.onedrive
         ? _msItem(await _get(a, '${CloudHosts.graph}/me/drive/items/$e?\$select=$_msFields'))
-        : _gItem(await _get(a, '${CloudHosts.googleApi}/drive/v3/files/$e?supportsAllDrives=true&fields=${Uri.encodeQueryComponent(_gFields)}')) ?? (throw const FileProblem('That file isn’t a PDF'));
+        : _gItem(await _get(a, '${CloudHosts.googleApi}/drive/v3/files/$e?supportsAllDrives=true&fields=${Uri.encodeQueryComponent(_gFields)}')) ?? (throw const FileProblem('That file isn’t a PDF or an e-book'));
   }
 
   Future<T> _withProgress<T>(String start, Future<T> Function(bool Function() cancelled) job) async {

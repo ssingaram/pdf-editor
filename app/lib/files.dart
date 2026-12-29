@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'book.dart';
+
 /// Opening and saving files: from the disk, from cloud folders (whose files may
 /// still have to be downloaded) and, on Android, through the system picker.
 
@@ -105,16 +107,20 @@ Future<PickedPdf?> pickPdf({String? dir}) async {
   if (!kIsWeb && Platform.isWindows) {
     // The dialog runs on the window's own thread: Explorer add-ons of cloud
     // apps (OneDrive, Google Drive, iCloud, Dropbox) need that to be stable.
-    const pdf = fs.XTypeGroup(label: 'PDF documents', extensions: ['pdf']);
+    const all = [
+      fs.XTypeGroup(label: 'PDF documents and e-books', extensions: openExtensions),
+      fs.XTypeGroup(label: 'PDF documents', extensions: ['pdf']),
+      fs.XTypeGroup(label: 'E-books', extensions: bookExtensions),
+    ];
     fs.XFile? f;
     try {
-      f = await fs.openFile(acceptedTypeGroups: const [pdf], initialDirectory: start);
+      f = await fs.openFile(acceptedTypeGroups: all, initialDirectory: start);
     } on PlatformException {
-      f = await fs.openFile(acceptedTypeGroups: const [pdf]);
+      f = await fs.openFile(acceptedTypeGroups: all);
     }
     return f == null ? null : PickedPdf(name: f.name, path: f.path);
   }
-  final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf'], initialDirectory: start);
+  final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: openExtensions, initialDirectory: start);
   if (f == null) return null;
   final path = kIsWeb || isAndroid ? null : f.path;
   return PickedPdf(name: f.name, path: path, bytes: path == null ? await f.readAsBytes() : null);

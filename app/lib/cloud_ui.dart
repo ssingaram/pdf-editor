@@ -191,6 +191,7 @@ class _CloudBrowserState extends State<CloudBrowser> {
     });
     try {
       final l = await CloudAccounts.instance.list(a, folder: _path.isEmpty ? null : _path.last.id, search: _search.isEmpty ? null : _search, shared: _shared && _path.isEmpty);
+      if (_saving) l.removeWhere((i) => !i.folder && !i.name.toLowerCase().endsWith('.pdf'));
       if (mounted && turn == _turn) setState(() => _items = l);
     } catch (e) {
       if (mounted && turn == _turn) setState(() => _error = e);
@@ -266,7 +267,7 @@ class _CloudBrowserState extends State<CloudBrowser> {
     }
     final l = _items;
     if (l == null) return const Center(child: CircularProgressIndicator());
-    if (l.isEmpty) return Center(child: Text(_search.isEmpty ? 'No folders or PDFs here' : 'No PDF with that name'));
+    if (l.isEmpty) return Center(child: Text(_search.isEmpty ? 'No folders, PDFs or e-books here' : 'Nothing with that name'));
     return ListView.builder(
         itemCount: l.length,
         itemBuilder: (_, k) {
@@ -304,7 +305,7 @@ class _CloudBrowserState extends State<CloudBrowser> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
           child: TextField(
             controller: _find,
-            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Find a PDF by name', isDense: true, border: OutlineInputBorder()),
+            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Find by name', isDense: true, border: OutlineInputBorder()),
             onChanged: (v) {
               _typing?.cancel();
               _typing = Timer(const Duration(milliseconds: 500), () {

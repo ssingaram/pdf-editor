@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import 'docs.dart';
+import 'book.dart';
+import 'book_pdf.dart';
 import 'cloud_accounts.dart';
 import 'doc_worker.dart';
 import 'files.dart';
@@ -414,7 +416,7 @@ class FieldInfo {
 
 class SourceDoc {
   SourceDoc(
-      {required this.name, required this.bytes, required this.doc, this.path, this.uri, this.fields = const [], Uint8List? original, this.protection = Protection.none})
+      {required this.name, required this.bytes, required this.doc, this.path, this.uri, this.fields = const [], Uint8List? original, this.protection = Protection.none, this.book})
       : original = original ?? bytes,
         cloudRev = CloudAccounts.instance.revOf(uri);
   final String name;
@@ -422,6 +424,8 @@ class SourceDoc {
   final Uint8List original;
   final Protection protection;
   final String? path; // desktop file path
+  /// An e-book, laid out as pages: [original] is the book, and saving makes a new PDF.
+  final BookKind? book;
   final String? uri; // Android content URI, or a document in a connected cloud account
 
   /// The cloud document's content when it was opened or last saved from here.
@@ -925,7 +929,50 @@ class EditorState extends ChangeNotifier {
       maxSizeToCacheOnMemory: !kIsWeb && Platform.isAndroid ? 200 << 20 : 2000 << 20);
 
   /// Load a PDF as an additional source and return its index.
+  /// Characters of the last opened book that no font here has.
+  String missingChars = '';
+
+  /// Text size for e-books, in points (kept between sessions).
+  static double bookSize = 11.5;
+  static bool _bookSizeRead = false;
+
   Future<int> addSource(Uint8List bytes, String name, {String? path, String? uri}) async {
+    missingChars = '';
+    final book = kIsWeb ? null : bookKind(bytes, name);
+    if (book == null) return _addPdf(bytes, name, path: path, uri: uri);
+    if (!_bookSizeRead) {
+      _bookSizeRead = true;
+      try {
+        bookSize = (await SharedPreferences.getInstance()).getDouble('bookSize') ?? bookSize;
+      } catch (_) {}
+    }
+    final before = fileProgress.value;
+    fileProgress.value = 'Laying out the book…';
+    try {
+      final r = await bookToPdf(bytes, book, name, bookSize);
+      missingChars = r.missing;
+      return await _addPdf(r.bytes, name, path: path, uri: uri, book: book, original: bytes);
+    } finally {
+      fileProgress.value = before;
+    }
+  }
+
+  /// The open e-book, if the document is one.
+  SourceDoc? get book => sources.isNotEmpty && sources.first.book != null ? sources.first : null;
+
+  /// Lay the open book out again with another text size, staying at about the same place.
+  Future<void> resizeBook(double size) async {
+    final b = book;
+    if (b == null) return;
+    bookSize = size;
+    SharedPreferences.getInstance().then((p) => p.setDouble('bookSize', size)).catchError((_) => false);
+    final at = pages.isEmpty ? 0.0 : currentPage / pages.length;
+    await openBytes(b.original, b.name, path: b.path, uri: b.uri);
+    currentPage = (at * pages.length).round().clamp(0, pages.length - 1);
+    notifyListeners();
+  }
+
+  Future<int> _addPdf(Uint8List bytes, String name, {String? path, String? uri, BookKind? book, Uint8List? original}) async {
     var tries = 0;
     var usedPassword = false;
     final first = await _open(
@@ -955,7 +1002,7 @@ class EditorState extends ChangeNotifier {
         debugPrint('unlock failed: $e');
       }
     }
-    final src = SourceDoc(name: name, bytes: data, doc: doc, path: path, uri: uri, original: bytes, protection: prot);
+    final src = SourceDoc(name: name, bytes: data, doc: doc, path: path, uri: uri, original: original ?? bytes, protection: prot, book: book);
     final big = !kIsWeb && data.length >= workerFrom;
     if (big) {
       src.worker = DocWorker(data);
@@ -1020,6 +1067,7 @@ class EditorState extends ChangeNotifier {
     final used = pages.where((p) => p.src >= 0).map((p) => p.src).toSet();
     if (used.length != 1) return null;
     final s = sources[used.first];
+    if (s.book != null) return null; // never write a PDF over the e-book
     return (s.path != null || s.uri != null) ? s : null;
   }
 

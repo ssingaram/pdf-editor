@@ -11,8 +11,11 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
+import 'package:pdfrx/pdfrx.dart' as px;
 
 import 'docs.dart';
+import 'book.dart';
+import 'book_pdf.dart';
 import 'cloud.dart';
 import 'cloud_accounts.dart';
 import 'cloud_ui.dart';
@@ -153,6 +156,69 @@ class _HomeState extends State<Home> {
     return Protection.none;
   }
 
+  /// Text size of an e-book.
+  Widget _bookSizeButton() => PopupMenuButton<double>(
+        tooltip: 'Text size of this e-book',
+        icon: const Icon(Icons.format_size),
+        initialValue: EditorState.bookSize,
+        onSelected: (z) async {
+          if (z == EditorState.bookSize || !await _confirmDiscard()) return;
+          await _endEdit();
+          await _run('Laying out the book…', () => s.resizeBook(z));
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _scroll.hasClients) _scroll.jumpTo(math.min(_pageTop(s.currentPage), _scroll.position.maxScrollExtent));
+          });
+        },
+        itemBuilder: (_) => [for (final e in bookSizes.entries) CheckedPopupMenuItem(value: e.value, checked: e.value == EditorState.bookSize, child: Text(e.key))],
+      );
+
+  /// The document's table of contents.
+  Future<void> _contentsDialog() async {
+    final at = [for (var i = 0; i < s.sources.length; i++) i].where((i) => s.pages.any((p) => p.src == i)).firstOrNull;
+    if (at == null) return;
+    final list = <(int, String, int)>[];
+    void add(List<px.PdfOutlineNode> l, int level) {
+      for (final n in l) {
+        final page = n.dest?.pageNumber;
+        final i = page == null ? -1 : s.pages.indexWhere((p) => p.src == at && p.index == page - 1);
+        if (n.title.trim().isNotEmpty) list.add((level, n.title.trim(), i));
+        add(n.children, level + 1);
+      }
+    }
+
+    try {
+      add(await s.sources[at].doc.loadOutline(), 0);
+    } catch (e) {
+      debugPrint('contents: $e');
+    }
+    if (!mounted) return;
+    if (list.isEmpty) return _toast('This document has no table of contents');
+    final go = await showDialog<int>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: const Text('Contents'),
+              contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+              content: SizedBox(
+                width: 460,
+                height: 520,
+                child: ListView.builder(
+                    itemCount: list.length,
+                    itemBuilder: (_, k) {
+                      final (level, title, i) = list[k];
+                      return ListTile(
+                          dense: true,
+                          enabled: i >= 0,
+                          contentPadding: EdgeInsets.only(left: 14.0 + 18 * math.min(level, 5), right: 14),
+                          title: Text(title),
+                          trailing: i < 0 ? null : Text('${i + 1}'),
+                          onTap: () => Navigator.pop(c, i));
+                    }),
+              ),
+              actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))],
+            ));
+    if (go != null) _goTo(go);
+  }
+
   Widget _protectionButton() {
     final pr = _protection;
     final on = pr.encrypted;
@@ -191,7 +257,7 @@ class _HomeState extends State<Home> {
               ],
             ));
     if (go != 'remove') return;
-    final base = src.name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final base = src.name.replaceAll(docEnding, '');
     final uri = await _saveAs(
         dialogTitle: 'Save without password', fileName: '$base-unlocked.pdf', bytes: src.bytes, mimeType: 'application/pdf', dir: _startDir);
     if (uri == null) return;
@@ -246,7 +312,7 @@ class _HomeState extends State<Home> {
     Uint8List? bytes;
     await _run('Building PDF…', () async => bytes = await buildPdf(s, s.pages));
     if (bytes == null) return;
-    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final base = s.title.replaceAll(docEnding, '');
     await _run('Saving…', () async {
       final uri = await _saveAs(
           dialogTitle: place == null ? 'Save PDF' : 'Save to ${place.label}', fileName: '$base.pdf', bytes: bytes!, mimeType: 'application/pdf', dir: place?.path ?? _startDir);
@@ -284,7 +350,7 @@ class _HomeState extends State<Home> {
       if (bytes == null) return false;
     }
     if (!mounted) return false;
-    final t = await pickCloudTarget(context, a, '${s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')}.pdf');
+    final t = await pickCloudTarget(context, a, '${s.title.replaceAll(docEnding, '')}.pdf');
     if (t == null) return false;
     var ok = false;
     await _run('Saving…', () async {
@@ -395,7 +461,7 @@ class _HomeState extends State<Home> {
   Future<void> _launch() async {
     if (s.pending != null) return _openPending();
     if (host != null) return;
-    final paths = widget.initialPaths.where((p) => p.toLowerCase().endsWith('.pdf')).toList();
+    final paths = widget.initialPaths.where(isReadable).toList();
     if (paths.isNotEmpty) {
       await _openPath(paths.first);
       return;
@@ -441,6 +507,7 @@ class _HomeState extends State<Home> {
     if (_scroll.hasClients) _scroll.jumpTo(0);
     host?.recents.add(s);
     host?.tabsChanged();
+    if (s.missingChars.isNotEmpty) _toast('Some characters in this book can’t be shown on this device (${s.missingChars.runes.take(5).map(String.fromCharCode).join(' ')}…)');
     final pr = _protection;
     if (pr.encrypted) {
       _toast('${pr.label}${pr.method.isEmpty ? '' : ' (${pr.method})'} — unlocked for editing. Use the lock button to save a copy without the password.');
@@ -537,8 +604,8 @@ class _HomeState extends State<Home> {
         _toast('This file can’t be overwritten — choose where to save a copy');
       }
     }
-    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    final uri = await _saveAs(dialogTitle: 'Save PDF', fileName: '$base$suffix.pdf', bytes: bytes!, mimeType: 'application/pdf', dir: _startDir);
+    final base = s.title.replaceAll(docEnding, '');
+    final uri = await _saveAs(dialogTitle: 'Save PDF', fileName: '$base${s.book != null && only == null ? '' : suffix}.pdf', bytes: bytes!, mimeType: 'application/pdf', dir: _startDir);
     if (uri == null) return;
     if (only == null) s.changed = false;
     _toast('Saved');
@@ -583,7 +650,7 @@ class _HomeState extends State<Home> {
       }
     }
     final files = <(String, Uint8List)>[];
-    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final base = s.title.replaceAll(docEnding, '');
     await _run('Splitting…', () async {
       for (final g in groups) {
         final bytes = await buildPdf(s, [for (final i in g) s.pages[i]], flatten: true);
@@ -818,7 +885,7 @@ class _HomeState extends State<Home> {
   // ---------- page tools ----------
   Future<void> _pageAction(String k) async {
     if (k == 'merge') {
-      final files = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['pdf']);
+      final files = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: openExtensions);
       if (files.isEmpty) return;
       await _run('Adding pages…', () async {
         for (final f in files) {
@@ -1075,7 +1142,7 @@ class _HomeState extends State<Home> {
       if (visible) selP!.annots.add(selA!);
     }
     if (bytes == null) return;
-    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final base = s.title.replaceAll(docEnding, '');
     final uri = await _saveAs(dialogTitle: 'Save signed PDF', fileName: '$base-signed.pdf', bytes: bytes!, mimeType: 'application/pdf', dir: _startDir);
     if (uri == null) return;
     _toast('Signed by ${req.id.name} and saved. Any later change to that file will show the signature as invalid.');
@@ -1705,7 +1772,7 @@ class _HomeState extends State<Home> {
             ));
     if (ok != true || !mounted) return;
     final list = scope == 'current' ? [s.pages[s.currentPage.clamp(0, s.pages.length - 1)]] : s.pages;
-    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final base = s.title.replaceAll(docEnding, '');
     Uint8List? out;
     var ext = fmt.ext;
     await _run('Exporting to ${fmt.label}…', () async {
@@ -1750,7 +1817,7 @@ class _HomeState extends State<Home> {
                     child: const Text('Copy')),
                 TextButton(
                     onPressed: () async {
-                      final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+                      final base = s.title.replaceAll(docEnding, '');
                       final bytes = Uint8List.fromList(utf8.encode(c.text));
                       final uri = await _saveAs(dialogTitle: 'Save text', fileName: '$base-ocr.$ext', bytes: bytes, mimeType: ext == 'csv' ? 'text/csv' : 'text/plain');
                       if (uri != null) _toast('Saved');
@@ -1818,7 +1885,7 @@ class _HomeState extends State<Home> {
     final im = s.images[a.imageKey];
     if (im == null) return;
     final jpg = im.bytes.length > 3 && im.bytes[0] == 0xFF && im.bytes[1] == 0xD8;
-    final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+    final base = s.title.replaceAll(docEnding, '');
     final uri = await _saveAs(dialogTitle: 'Save image', fileName: '$base-image.${jpg ? 'jpg' : 'png'}', bytes: im.bytes, mimeType: jpg ? 'image/jpeg' : 'image/png');
     if (uri != null) _toast('Image saved');
   }
@@ -1863,6 +1930,8 @@ class _HomeState extends State<Home> {
             IconButton(tooltip: 'Save as…', onPressed: has ? () => _save(saveAs: true) : null, icon: const Icon(Icons.save_as_outlined)),
             if (has) IconButton(tooltip: 'Export to Word, PowerPoint, Excel, text, HTML or images…', onPressed: _export, icon: const Icon(Icons.ios_share)),
             if (has) IconButton(tooltip: 'Sign digitally with a Digital ID…', onPressed: _signDigitally, icon: const Icon(Icons.verified_outlined)),
+            if (has) IconButton(tooltip: 'Contents', onPressed: _contentsDialog, icon: const Icon(Icons.toc)),
+            if (s.book != null && s.book!.book != BookKind.comic && s.book!.book != BookKind.packedComic) _bookSizeButton(),
             if (has) _protectionButton(),
             _cloudMenu(),
             const VerticalDivider(width: 18, indent: 12, endIndent: 12),

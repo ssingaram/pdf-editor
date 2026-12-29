@@ -43,6 +43,9 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val OPEN_DOC = 4101
         const val CREATE_DOC = 4102
+        val OPEN_TYPES = arrayOf("application/pdf", "application/epub+zip", "application/x-mobipocket-ebook", "application/vnd.amazon.ebook",
+            "application/vnd.amazon.mobi8-ebook", "application/x-fictionbook+xml", "application/x-fictionbook", "application/x-cbz", "application/x-cbr",
+            "application/vnd.comicbook+zip", "application/vnd.comicbook-rar", "application/zip", "application/octet-stream", "text/plain", "text/html", "text/xml", "application/xml")
     }
 
     private class Problem(message: String, val code: String = "read") : Exception(message)
@@ -84,7 +87,9 @@ class MainActivity : FlutterActivity() {
                     pickResult = result
                     val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "application/pdf"
+                        // e-books often have no type of their own, so let the picker show those files too
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, OPEN_TYPES)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                     }
                     start(i, OPEN_DOC)
@@ -254,7 +259,8 @@ class MainActivity : FlutterActivity() {
                 }
             }
         } catch (_: Exception) {}
-        if (!name.lowercase().endsWith(".pdf")) name += ".pdf"
+        val type = try { contentResolver.getType(uri) } catch (_: Exception) { null }
+        if (type == "application/pdf" && !name.lowercase().endsWith(".pdf") || !name.contains('.')) name += if (type == "application/epub+zip") ".epub" else ".pdf"
         return Pair(name, size)
     }
 

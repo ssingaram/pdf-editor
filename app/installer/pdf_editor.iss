@@ -48,6 +48,40 @@ Root: HKCU; Subkey: "Software\PDFEditor\Capabilities"; ValueType: string; ValueN
 Root: HKCU; Subkey: "Software\PDFEditor\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Edit, annotate, sign and fill PDF files"
 Root: HKCU; Subkey: "Software\PDFEditor\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\pdf_editor.exe"",0"
 Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "PDFEditor.Document"
+Root: HKCU; Subkey: "Software\Classes\PDFEditor.Book"; ValueType: string; ValueData: "E-book"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\PDFEditor.Book\DefaultIcon"; ValueType: string; ValueData: """{app}\pdf_editor.exe"",0"
+Root: HKCU; Subkey: "Software\Classes\PDFEditor.Book\shell\open"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "PDF Editor"
+Root: HKCU; Subkey: "Software\Classes\PDFEditor.Book\shell\open\command"; ValueType: string; ValueData: """{app}\pdf_editor.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\.epub\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".epub"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".epub"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.mobi\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".mobi"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mobi"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.azw\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".azw"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".azw"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.azw3\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".azw3"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".azw3"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.prc\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".prc"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".prc"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.fb2\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".fb2"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".fb2"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.cbz\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".cbz"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbz"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.cbr\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".cbr"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbr"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.cb7\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".cb7"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cb7"; ValueData: "PDFEditor.Book"
+Root: HKCU; Subkey: "Software\Classes\.cbt\OpenWithProgids"; ValueType: string; ValueName: "PDFEditor.Book"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\Applications\pdf_editor.exe\SupportedTypes"; ValueType: string; ValueName: ".cbt"; ValueData: ""
+Root: HKCU; Subkey: "Software\PDFEditor\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbt"; ValueData: "PDFEditor.Book"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "PDF Editor"; ValueData: "Software\PDFEditor\Capabilities"; Flags: uninsdeletevalue
 
 [Run]

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import 'book.dart';
 import 'cloud.dart';
 import 'cloud_accounts.dart';
 import 'docs.dart';
@@ -42,7 +43,7 @@ class _PdfEditorAppState extends State<PdfEditorApp> implements TabHost {
     _recents.load();
     Cloud.warm();
     CloudAccounts.instance.load();
-    final paths = widget.args.where((p) => p.toLowerCase().endsWith('.pdf')).toList();
+    final paths = widget.args.where(isReadable).toList();
     for (var i = 0; i < paths.length; i++) {
       final s = i == 0 ? tabs.first : EditorState();
       s.pending = (path: paths[i], bytes: null, name: null, uri: null);
