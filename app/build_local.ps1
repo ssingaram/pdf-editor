@@ -28,6 +28,10 @@ foreach ($t in $Targets) {
     "windows" {
       Fresh windows
       Run "flutter build windows --release --build-name=$V --build-number=$N --dart-define=APP_VERSION=$V"
+      if (Get-Command cargo -ErrorAction SilentlyContinue) {
+        Run "cargo build --release --locked --manifest-path ..\native\bookcore\Cargo.toml"
+        Copy-Item ..\native\bookcore\target\release\bookcore.dll build\windows\x64\runner\Release\
+      } else { Write-Host "Rust not found: DjVu, CBR, CB7 and KFX files won't open in this build" }
       Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "$Dist\PDF-Editor-Windows-portable-$V.zip" -Force
       Write-Host "==> $Dist\PDF-Editor-Windows-portable-$V.zip"
       $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -42,6 +46,9 @@ foreach ($t in $Targets) {
     }
     "android" {
       Fresh android
+      if (Get-Command cargo-ndk -ErrorAction SilentlyContinue) {
+        Run "cargo ndk --manifest-path ..\native\bookcore\Cargo.toml -t arm64-v8a -t armeabi-v7a -t x86_64 -o android\app\src\main\jniLibs build --release --locked"
+      } else { Write-Host "cargo-ndk not found: DjVu, CBR, CB7 and KFX files won't open in this build" }
       Run "flutter build apk --release --build-name=$V --build-number=$N --dart-define=APP_VERSION=$V"
       Copy-Item build\app\outputs\flutter-apk\app-release.apk "$Dist\PDF-Editor-Android-$V.apk"
       Write-Host "==> $Dist\PDF-Editor-Android-$V.apk"

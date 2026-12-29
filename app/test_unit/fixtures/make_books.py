@@ -1,4 +1,6 @@
-"""Makes the e-books the tests read (all text written for this purpose)."""
+"""Makes the e-books the tests read (all text written for this purpose).
+The .cbr files were made with rars, the .cb7 with 7-Zip, sample.djvu with DjVuLibre
+and sample.kfx with boko (from old.epub/sample.epub made here)."""
 import base64, io, os, struct, zipfile
 from PIL import Image, ImageDraw
 D = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'books'); os.makedirs(D, exist_ok=True)

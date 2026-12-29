@@ -9,6 +9,7 @@ The Android app can be built on any of them (Linux is easiest).
 |---|---|
 | All | [Git](https://git-scm.com), [Flutter](https://docs.flutter.dev/get-started/install) (stable), Python 3 |
 | Android (any computer) | Android Studio (gives the Android SDK and Java), then `flutter doctor --android-licenses` |
+| DjVu, CBR, CB7 and KFX support | [Rust](https://rustup.rs); for Android also `cargo install cargo-ndk` and `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`. Without them the app still builds, but can’t open these formats |
 | Windows | Visual Studio 2022 with **Desktop development with C++**; optional: `winget install JRSoftware.InnoSetup` for the installer |
 | Mac | Xcode (from the App Store), then `sudo xcode-select --switch /Applications/Xcode.app` and `brew install cocoapods` |
 

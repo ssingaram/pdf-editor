@@ -22,8 +22,16 @@ fresh() { # regenerate a platform folder exactly as the release build does
   if [ -f "icons/$1.yaml" ]; then dart run flutter_launcher_icons -f "icons/$1.yaml"; fi
 }
 
+# The library that reads DjVu, RAR, 7z and KFX (needs Rust; without it the app still opens everything else)
+core() { command -v cargo >/dev/null || { echo "Rust not found: DjVu, CBR, CB7 and KFX files won't open in this build"; return 1; }; }
+CORE=../native/bookcore
+
 android() {
   fresh android
+  if core && command -v cargo-ndk >/dev/null; then
+    local libs="$PWD/android/app/src/main/jniLibs"
+    (cd $CORE && RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$libs" build --release --locked)
+  fi
   flutter build apk --release --build-name="$V" --build-number="$N" --dart-define=APP_VERSION="$V"
   cp build/app/outputs/flutter-apk/app-release.apk "$DIST/PDF-Editor-Android-$V.apk"
   echo "==> $DIST/PDF-Editor-Android-$V.apk"
@@ -32,6 +40,13 @@ android() {
 macos() {
   fresh macos
   flutter build macos --release --build-name="$V" --build-number="$N" --dart-define=APP_VERSION="$V"
+  if core; then
+    cargo build --release --locked --manifest-path $CORE/Cargo.toml
+    local app; app="$(ls -d build/macos/Build/Products/Release/*.app | head -1)"
+    cp $CORE/target/release/libbookcore.dylib "$app/Contents/Frameworks/"
+    codesign --force --sign - "$app/Contents/Frameworks/libbookcore.dylib"
+    codesign --force --sign - --entitlements macos/Runner/Release.entitlements "$app"
+  fi
   (cd build/macos/Build/Products/Release && ditto -c -k --sequesterRsrc --keepParent "$(ls -d *.app | head -1)" "$DIST/PDF-Editor-macOS-$V.zip")
   echo "==> $DIST/PDF-Editor-macOS-$V.zip"
 }
@@ -39,13 +54,18 @@ macos() {
 linux() {
   fresh linux
   flutter build linux --release --build-name="$V" --build-number="$N" --dart-define=APP_VERSION="$V"
+  if core; then
+    cargo build --release --locked --manifest-path $CORE/Cargo.toml
+    cp $CORE/target/release/libbookcore.so build/linux/x64/release/bundle/lib/
+  fi
   tar -C build/linux/x64/release -czf "$DIST/PDF-Editor-Linux-$V.tar.gz" bundle
   echo "==> $DIST/PDF-Editor-Linux-$V.tar.gz (run bundle/pdf_editor)"
 }
 
 tests() {
   flutter pub get
-  flutter test test_unit
+  cargo build --release --locked --manifest-path $CORE/Cargo.toml
+  BOOKCORE_LIB="$(ls "$(cd $CORE && pwd)"/target/release/libbookcore.{so,dylib} 2>/dev/null | head -1)" flutter test test_unit
 }
 
 targets=("$@")
