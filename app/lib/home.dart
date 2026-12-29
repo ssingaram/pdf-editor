@@ -37,6 +37,8 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
+typedef _Anchor = ({int page, double x, double y, double before, double all, double widest});
+
 class _HomeState extends State<Home> {
   EditorState get s => widget.s;
   late final ScrollController _scroll = ScrollController(initialScrollOffset: s.scrollOffset);
@@ -527,7 +529,7 @@ class _HomeState extends State<Home> {
       ..showSnackBar(SnackBar(content: Text(m), behavior: SnackBarBehavior.floating, duration: const Duration(seconds: 4)));
   }
 
-  static const _gap = 18.0;
+  static const _gap = 18.0, _endGap = 80.0;
 
   double _pageTop(int i) {
     var y = _gap;
@@ -572,52 +574,135 @@ class _HomeState extends State<Home> {
 
   /// Zoom keeping the content under [focal] (viewport coordinates) in place. Works while editing.
   void _zoomAt(double z, Offset focal) {
-    if (!s.hasDoc) return;
-    final old = s.zoom, nz = z.clamp(.25, 5.0);
-    if ((nz - old).abs() < 1e-4) return;
-    final k = nz / old;
-    final vy = _scroll.hasClients ? _scroll.offset : 0.0, vx = _hscroll.hasClients ? _hscroll.offset : 0.0;
-    final ny = (vy + focal.dy - _gap) * k + _gap - focal.dy, nx = (vx + focal.dx) * k - focal.dx;
-    s.zoom = nz;
+    if (!s.hasDoc || s.pinching) return;
+    final nz = z.clamp(.25, 5.0);
+    if ((nz - s.zoom).abs() < 1e-4) return;
+    final to = _place(_anchorAt(focal), nz, focal);
+    _applyZoom(nz, to.v, to.h);
+  }
+
+  /// The spot of the document at a point of the view: page, points from the
+  /// page's centre line and top; with the page heights before it and in all.
+  _Anchor _anchorAt(Offset at) {
+    final z = s.zoom;
+    final y = (_scroll.hasClients ? _scroll.offset : 0.0) + at.dy, x = (_hscroll.hasClients ? _hscroll.offset : 0.0) + at.dx;
+    var before = 0.0, all = 0.0, widest = 0.0, page = -1, py = 0.0;
+    for (var i = 0; i < s.pages.length; i++) {
+      final v = s.viewSize(s.pages[i]);
+      final top = _gap * (i + 1) + all * z;
+      if (page < 0 && (y < top + v.height * z + _gap || i == s.pages.length - 1)) {
+        page = i;
+        before = all;
+        py = (y - top) / z;
+      }
+      all += v.height;
+      widest = math.max(widest, v.width);
+    }
+    return (page: page, x: (x - _contentWidth(widest, z) / 2) / z, y: py, before: before, all: all, widest: widest);
+  }
+
+  double _contentWidth(double widest, double z) => math.max(widest * z + 40, _viewport.width);
+
+  /// Scroll offsets that put [a] at [focal] at zoom [z], as far as the document
+  /// reaches, and where on the view [a] really ends up.
+  ({double v, double h, Offset at}) _place(_Anchor a, double z, Offset focal) {
+    final w = _contentWidth(a.widest, z), total = _gap * (s.pages.length + 1) + a.all * z + _endGap;
+    final x = w / 2 + a.x * z, y = _gap * (a.page + 1) + (a.before + a.y) * z;
+    final h = (x - focal.dx).clamp(0.0, math.max(0.0, w - _viewport.width));
+    final v = (y - focal.dy).clamp(0.0, math.max(0.0, total - _viewport.height));
+    return (v: v, h: h, at: Offset(x - h, y - v));
+  }
+
+  /// New zoom and scroll position in the same frame (one after the other makes the page jump).
+  void _applyZoom(double z, double v, double h) {
+    s.zoom = z;
+    if (_scroll.hasClients) {
+      _scroll.jumpTo(_scroll.offset); // stop any scrolling still going on
+      _scroll.position.correctPixels(v);
+    }
+    if (_hscroll.hasClients) {
+      _hscroll.jumpTo(_hscroll.offset);
+      _hscroll.position.correctPixels(h);
+    }
     s.touch();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) _scroll.jumpTo(ny.clamp(0.0, _scroll.position.maxScrollExtent));
-      if (_hscroll.hasClients) _hscroll.jumpTo(nx.clamp(0.0, _hscroll.position.maxScrollExtent));
+      if (!mounted || !_scroll.hasClients) return;
+      s.scrollOffset = _scroll.offset;
+      _trackPage();
     });
   }
 
-  // two-finger pinch (touch screens)
+  // Two-finger pinch (touch screens). While the fingers move, the pages already
+  // on screen are only scaled and moved as a picture, which the graphics chip
+  // does without rebuilding anything; the real zoom is set when they lift.
   final Map<int, Offset> _touches = {};
   double _pinchDist = 0, _pinchZoom = 1, _panZoom = 1;
+  _Anchor? _pinch;
+  Offset _pinchFrom = Offset.zero; // where the anchor was on the view at zoom s.zoom
+  ({double z, double v, double h})? _pinchTo;
+  final ValueNotifier<({double k, Offset d})> _live = ValueNotifier((k: 1, d: Offset.zero));
 
   void _pinchDown(PointerDownEvent e) {
     if (e.kind != PointerDeviceKind.touch && e.kind != PointerDeviceKind.stylus) return;
     _touches[e.pointer] = e.localPosition;
-    if (_touches.length == 2) {
-      final p = _touches.values.toList();
-      _pinchDist = (p[0] - p[1]).distance;
-      _pinchZoom = s.zoom;
-      s.pinching = true;
-      s.scrollLocked = true;
-      s.touch();
-    }
+    if (_touches.length == 2 && s.hasDoc) _pinchBegin();
+  }
+
+  void _pinchBegin() {
+    final p = _touches.values.toList();
+    _pinchDist = (p[0] - p[1]).distance;
+    _pinchZoom = s.zoom;
+    if (_scroll.hasClients) _scroll.jumpTo(_scroll.offset); // the first finger may have started scrolling
+    if (_hscroll.hasClients) _hscroll.jumpTo(_hscroll.offset);
+    _pinchFrom = (p[0] + p[1]) / 2;
+    _pinch = _anchorAt(_pinchFrom);
+    _pinchTo = null;
+    s.pinching = true;
+    s.scrollLocked = true;
+    s.touch();
   }
 
   void _pinchMove(PointerMoveEvent e) {
     if (!_touches.containsKey(e.pointer)) return;
     _touches[e.pointer] = e.localPosition;
-    if (!s.pinching || _touches.length < 2 || _pinchDist < 10) return;
+    final a = _pinch;
+    if (!s.pinching || a == null || _touches.length < 2 || _pinchDist < 10) return;
     final p = _touches.values.toList();
-    _zoomAt(_pinchZoom * (p[0] - p[1]).distance / _pinchDist, (p[0] + p[1]) / 2);
+    final z = (_pinchZoom * (p[0] - p[1]).distance / _pinchDist).clamp(.25, 5.0);
+    final to = _place(a, z, (p[0] + p[1]) / 2);
+    final k = z / s.zoom, d = to.at - _pinchFrom * k;
+    _pinchTo = (z: z, v: to.v, h: to.h);
+    // zooming out or moving far uncovers parts that aren't drawn yet: lay the pages out now
+    final vw = _viewport.width, vh = _viewport.height;
+    final bare = [
+      if (to.v > 0) d.dy / vh,
+      (vh - d.dy - vh * k) / vh,
+      if (to.h > 0) d.dx / vw,
+      if (_contentWidth(a.widest, z) > vw) (vw - d.dx - vw * k) / vw,
+    ].reduce(math.max);
+    if (bare > .15) {
+      _pinchCommit();
+      _pinchFrom = to.at;
+    } else {
+      _live.value = (k: k, d: d);
+    }
+  }
+
+  void _pinchCommit() {
+    final to = _pinchTo;
+    _pinchTo = null;
+    _live.value = (k: 1, d: Offset.zero);
+    if (to != null) _applyZoom(to.z, to.v, to.h);
   }
 
   void _pinchUp(int pointer) {
-    _touches.remove(pointer);
-    if (_touches.length < 2 && s.pinching) {
-      s.pinching = false;
-      s.scrollLocked = false;
-      s.touch(); // re-render pages sharply at the new zoom
-    }
+    if (_touches.remove(pointer) == null || !s.pinching) return;
+    _pinchCommit();
+    if (_touches.length >= 2) return _pinchBegin(); // a third finger was down
+    _pinch = null;
+    s.pinching = false;
+    s.scrollLocked = false;
+    s.touch(); // re-render pages sharply at the new zoom
   }
 
   bool get _wide => MediaQuery.of(context).size.width > 760;
@@ -2531,16 +2616,28 @@ class _HomeState extends State<Home> {
       onPointerCancel: (e) => _pinchUp(e.pointer),
       child: Scrollbar(
         controller: _scroll,
+        child: ClipRect(
+          child: ValueListenableBuilder(
+          valueListenable: _live,
+          builder: (_, t, child) => Transform(
+            transform: Matrix4.identity()
+              ..setEntry(0, 0, t.k)
+              ..setEntry(1, 1, t.k)
+              ..setEntry(0, 3, t.d.dx)
+              ..setEntry(1, 3, t.d.dy),
+            child: child,
+          ),
+          child: RepaintBoundary(
         child: SingleChildScrollView(
           controller: _hscroll,
           scrollDirection: Axis.horizontal,
           physics: s.scrollLocked ? const NeverScrollableScrollPhysics() : null,
           child: SizedBox(
-            width: math.max(maxW + 40, MediaQuery.of(context).size.width - (_wide && _sideOpen ? 190 : 0)),
+            width: math.max(maxW + 40, box.maxWidth),
             child: ListView.builder(
               controller: _scroll,
               physics: s.scrollLocked ? const NeverScrollableScrollPhysics() : null,
-              padding: const EdgeInsets.only(top: _gap, bottom: 80),
+              padding: const EdgeInsets.only(top: _gap, bottom: _endGap),
               itemCount: s.pages.length,
               // heights are known: jumping far into a long document doesn't build the pages between
               itemExtentBuilder: (i, _) => i < s.pages.length ? s.viewSize(s.pages[i]).height * s.zoom + _gap : null,
@@ -2564,6 +2661,9 @@ class _HomeState extends State<Home> {
             ),
           ),
         ),
+        ),
+        ),
+        ),
       ),
     );
     });
@@ -2577,7 +2677,7 @@ class _HomeState extends State<Home> {
             IconButton(tooltip: 'Zoom out (Ctrl −)', visualDensity: VisualDensity.compact, onPressed: () => _setZoom(s.zoom / 1.2), icon: const Icon(Icons.zoom_out)),
             GestureDetector(
                 onTap: _fitWidth,
-                child: SizedBox(width: 46, child: Text('${(s.zoom * 100).round()}%', textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)))),
+                child: SizedBox(width: 46, child: ValueListenableBuilder(valueListenable: _live, builder: (_, t, __) => Text('${(s.zoom * t.k * 100).round()}%', textAlign: TextAlign.center, style: const TextStyle(fontSize: 13))))),
             IconButton(tooltip: 'Zoom in (Ctrl +)', visualDensity: VisualDensity.compact, onPressed: () => _setZoom(s.zoom * 1.2), icon: const Icon(Icons.zoom_in)),
           ]),
         ),
