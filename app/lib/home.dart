@@ -18,6 +18,7 @@ import 'cloud.dart';
 import 'convert.dart';
 import 'export.dart';
 import 'signatures.dart';
+import 'files.dart';
 import 'fonts.dart';
 import 'image_edit.dart';
 import 'ocr.dart';
@@ -25,7 +26,6 @@ import 'page_view.dart';
 import 'state.dart';
 
 const accent = Color(0xFFD6342C);
-const openChannel = MethodChannel('pdf_editor/open');
 
 class Home extends StatefulWidget {
   const Home({super.key, required this.s, this.initialPaths = const [], this.host});
@@ -50,6 +50,8 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     s.addListener(_onState);
+    fileProgress.addListener(_redraw);
+    Cloud.found.addListener(_redraw);
     _scroll.addListener(_trackPage);
     _scroll.addListener(() => s.scrollOffset = _scroll.offset);
     s.askPassword = _askPassword;
@@ -63,7 +65,13 @@ class _HomeState extends State<Home> {
   @override
   void dispose() {
     s.removeListener(_onState);
+    fileProgress.removeListener(_redraw);
+    Cloud.found.removeListener(_redraw);
     super.dispose();
+  }
+
+  void _redraw() {
+    if (mounted) setState(() {});
   }
 
   void _onState() {
@@ -179,21 +187,14 @@ class _HomeState extends State<Home> {
             ));
     if (go != 'remove') return;
     final base = src.name.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    final uri = await FilePicker.saveFile(
-        dialogTitle: 'Save without password', fileName: '$base-unlocked.pdf', bytes: src.bytes, mimeType: 'application/pdf', initialDirectory: _startDir);
+    final uri = await _saveAs(
+        dialogTitle: 'Save without password', fileName: '$base-unlocked.pdf', bytes: src.bytes, mimeType: 'application/pdf', dir: _startDir);
     if (uri == null) return;
-    if (uri.scheme == 'file') {
-      final f = File(uri.toFilePath());
-      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(src.bytes, flush: true);
-    }
     _toast('Saved a copy without the password');
   }
 
   /// Folder the file dialogs start in: where the last file was opened from.
-  String? get _startDir {
-    final d = host?.recents.lastDir;
-    return d != null && !kIsWeb && Directory(d).existsSync() ? d : null;
-  }
+  String? get _startDir => host?.recents.lastDir;
 
   /// Close this tab's document; the tab shows the list of recent documents.
   Future<void> _closeDoc() async {
@@ -209,39 +210,28 @@ class _HomeState extends State<Home> {
 
   Future<void> _openRecent(RecentDoc r) async {
     if (!await _confirmDiscard()) return;
-    final got = await _readRecent(r);
-    if (got == null) return _toast('That file can’t be opened any more');
     await _run('Opening…', () async {
-      await s.openBytes(got.$1, r.name, path: r.path, uri: got.$2);
+      final (bytes, uri) = await _readRecent(r);
+      await s.openBytes(bytes, r.name, path: r.path, uri: uri);
       _afterOpen();
     });
   }
 
   /// A recent document's bytes (from its cloud app on Android when it has an address).
-  Future<(Uint8List, String?)?> _readRecent(RecentDoc r) async {
-    if (r.uri != null && !kIsWeb && Platform.isAndroid) {
-      try {
-        final m = await openChannel.invokeMethod<Map>('readUri', {'uri': r.uri});
-        if (m != null && m['bytes'] is Uint8List) return (m['bytes'] as Uint8List, r.uri);
-      } catch (_) {}
+  Future<(Uint8List, String?)> _readRecent(RecentDoc r) async {
+    if (r.uri != null && isAndroid) {
+      final f = await androidOpen(r.uri);
+      if (f?.bytes == null) throw const FileProblem('Opening was cancelled');
+      return (f!.bytes!, r.uri);
     }
     final p = r.openable;
-    if (p == null || !File(p).existsSync()) return null;
-    return (await File(p).readAsBytes(), null);
+    if (p == null) throw const FileProblem('That file can’t be opened any more');
+    return (await readPdfFile(p), null);
   }
 
   /// Open a PDF from a cloud service: its folder on a computer, the system
   /// picker (Google Drive, OneDrive, Dropbox…) on Android.
-  Future<void> _openFromCloud(CloudPlace? place) async {
-    if (!kIsWeb && Platform.isAndroid) return _pickOpen();
-    if (!await _confirmDiscard()) return;
-    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf'], initialDirectory: place?.path ?? _startDir);
-    if (f == null) return;
-    await _run('Opening…', () async {
-      await s.openBytes(await f.readAsBytes(), f.name, path: f.path);
-      _afterOpen();
-    });
-  }
+  Future<void> _openFromCloud(CloudPlace? place) => _pickOpen(dir: place?.path);
 
   /// Save a copy into a cloud service (its folder, or the system picker on Android).
   Future<void> _saveToCloud(CloudPlace? place) async {
@@ -251,26 +241,13 @@ class _HomeState extends State<Home> {
     await _run('Building PDF…', () async => bytes = await buildPdf(s, s.pages));
     if (bytes == null) return;
     final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    if (!kIsWeb && Platform.isAndroid) {
-      try {
-        final m = await openChannel.invokeMethod<Map>('createDocument', {'name': '$base.pdf', 'bytes': bytes});
-        if (m == null) return;
-        final where = Cloud.placeOf(uri: m['uri'] as String?);
-        _toast('Saved ${m['name']}${where == null ? '' : ' to ${where.provider.label}'}');
-      } catch (e) {
-        _toast('Couldn’t save: $e');
-      }
-      return;
-    }
-    final uri = await FilePicker.saveFile(
-        dialogTitle: place == null ? 'Save PDF' : 'Save to ${place.label}', fileName: '$base.pdf', bytes: bytes!, mimeType: 'application/pdf', initialDirectory: place?.path ?? _startDir);
-    if (uri == null) return;
-    if (uri.scheme == 'file') {
-      final f = File(uri.toFilePath());
-      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes!, flush: true);
-      final where = Cloud.placeOf(path: f.path);
-      _toast('Saved${where == null ? '' : ' to ${where.label} — it will sync to your other devices'}');
-    }
+    await _run('Saving…', () async {
+      final uri = await _saveAs(
+          dialogTitle: place == null ? 'Save PDF' : 'Save to ${place.label}', fileName: '$base.pdf', bytes: bytes!, mimeType: 'application/pdf', dir: place?.path ?? _startDir);
+      if (uri == null) return;
+      final where = uri.scheme == 'file' ? Cloud.placeOf(path: uri.toFilePath()) : Cloud.placeOf(uri: '$uri');
+      _toast('Saved${where == null ? '' : ' to ${where.label}'}${where != null && uri.scheme == 'file' ? ' — it will sync to your other devices' : ''}');
+    });
   }
 
   Widget _cloudMenu() {
@@ -345,11 +322,11 @@ class _HomeState extends State<Home> {
       if (!await _confirmDiscard()) return;
       await _openPath(data.first.toString());
     } else if (data is Map) {
-      final bytes = data['bytes'];
-      if (bytes is! Uint8List) return;
       if (!await _confirmDiscard()) return;
       await _run('Opening…', () async {
-        await s.openBytes(bytes, (data['name'] ?? 'document.pdf').toString(), uri: data['uri']?.toString());
+        final f = await fromAndroid(data);
+        if (f == null) return;
+        await s.openBytes(f.bytes!, f.name, uri: f.uri);
         _afterOpen();
       });
     }
@@ -371,31 +348,20 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Future<void> _pickOpen() async {
+  Future<void> _pickOpen({String? dir}) async {
     if (!await _confirmDiscard()) return;
-    if (!kIsWeb && Platform.isAndroid) {
-      // the system picker reaches Google Drive, OneDrive, Dropbox and the phone itself;
-      // documents opened this way are saved straight back where they came from
-      Map? m;
-      try {
-        m = await openChannel.invokeMethod<Map>('openDocument');
-      } catch (_) {
-        m = null;
-      }
-      if (m != null && m['bytes'] is Uint8List) {
-        await _run('Opening…', () async {
-          await s.openBytes(m!['bytes'] as Uint8List, (m['name'] ?? 'document.pdf').toString(), uri: m['uri']?.toString());
-          _afterOpen();
-        });
-        return;
-      }
-      if (m != null) return;
+    // on Android the system picker reaches Google Drive, OneDrive, Dropbox and the phone
+    // itself; documents opened this way are saved straight back where they came from
+    PickedPdf? f;
+    try {
+      f = await pickPdf(dir: dir ?? _startDir);
+    } catch (e) {
+      return _toast(e is FileProblem ? e.message : 'The file couldn’t be opened: $e');
     }
-    final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf'], initialDirectory: _startDir);
     if (f == null) return;
+    final p = f;
     await _run('Opening…', () async {
-      final bytes = await f.readAsBytes();
-      await s.openBytes(bytes, f.name, path: kIsWeb || Platform.isAndroid ? null : f.path);
+      await s.openBytes(p.bytes ?? await readPdfFile(p.path!), p.name, path: p.path, uri: p.uri);
       _afterOpen();
     });
   }
@@ -420,6 +386,7 @@ class _HomeState extends State<Home> {
     await _endEdit();
     final list = only ?? s.pages;
     if (list.isEmpty) return;
+    if (!s.isReady) await _run('Loading the rest of the document…', s.ready);
     final hasForms = s.sources.any((x) => x.fields.isNotEmpty);
     var flatten = false;
     if (hasForms && only == null) {
@@ -442,7 +409,12 @@ class _HomeState extends State<Home> {
     final target = s.saveTarget;
     if (!saveAs && only == null && target != null) {
       if (target.path != null) {
-        await File(target.path!).writeAsBytes(bytes!, flush: true);
+        var ok = false;
+        await _run('Saving…', () async {
+          await writeFile(target.path!, bytes!);
+          ok = true;
+        });
+        if (!ok) return;
         s.changed = false;
         final where = Cloud.placeOf(path: target.path);
         _toast('Saved ${target.name}${where == null ? '' : ' to ${where.label} — it will sync to your other devices'}');
@@ -450,8 +422,9 @@ class _HomeState extends State<Home> {
       }
       if (target.uri != null) {
         try {
-          final ok = await openChannel.invokeMethod<bool>('saveToUri', {'uri': target.uri, 'bytes': bytes});
-          if (ok == true) {
+          var ok = false;
+          await _run('Saving…', () async => ok = await androidSave(target.uri!, bytes!));
+          if (ok) {
             s.changed = false;
             final where = Cloud.placeOf(uri: target.uri);
             _toast('Saved ${target.name}${where == null ? '' : ' to ${where.provider.label}'}');
@@ -462,12 +435,8 @@ class _HomeState extends State<Home> {
       }
     }
     final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    final uri = await FilePicker.saveFile(dialogTitle: 'Save PDF', fileName: '$base$suffix.pdf', bytes: bytes!, mimeType: 'application/pdf', initialDirectory: _startDir);
+    final uri = await _saveAs(dialogTitle: 'Save PDF', fileName: '$base$suffix.pdf', bytes: bytes!, mimeType: 'application/pdf', dir: _startDir);
     if (uri == null) return;
-    if (uri.scheme == 'file') {
-      final f = File(uri.toFilePath());
-      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes!, flush: true);
-    }
     if (only == null) s.changed = false;
     _toast('Saved');
   }
@@ -521,15 +490,21 @@ class _HomeState extends State<Home> {
     });
     if (files.isEmpty) return;
     final zip = makeZip(files);
-    final uri = await FilePicker.saveFile(dialogTitle: 'Save split PDFs', fileName: '$base-split.zip', bytes: zip, mimeType: 'application/zip', type: FileType.custom, allowedExtensions: ['zip']);
-    if (uri != null && uri.scheme == 'file') {
-      final f = File(uri.toFilePath());
-      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(zip, flush: true);
-    }
+    final uri = await _saveAs(dialogTitle: 'Save split PDFs', fileName: '$base-split.zip', bytes: zip, mimeType: 'application/zip');
     if (uri != null) _toast('Saved ${files.length} files');
   }
 
   // ---------- helpers ----------
+  /// Ask where to save; problems are shown and count as not saved.
+  Future<Uri?> _saveAs({String? dialogTitle, required String fileName, required Uint8List bytes, required String mimeType, String? dir}) async {
+    try {
+      return await saveAs(dialogTitle: dialogTitle, fileName: fileName, bytes: bytes, mimeType: mimeType, dir: dir);
+    } catch (e) {
+      _toast(e is FileProblem ? e.message : 'The file couldn’t be saved: $e');
+      return null;
+    }
+  }
+
   Future<void> _run(String text, Future<void> Function() job) async {
     setState(() {
       _busy = true;
@@ -539,7 +514,7 @@ class _HomeState extends State<Home> {
       await job();
     } catch (e, st) {
       debugPrint('$e\n$st');
-      _toast('Something went wrong: $e');
+      _toast(e is FileProblem ? e.message : 'Something went wrong: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -913,12 +888,8 @@ class _HomeState extends State<Home> {
     }
     if (bytes == null) return;
     final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    final uri = await FilePicker.saveFile(dialogTitle: 'Save signed PDF', fileName: '$base-signed.pdf', bytes: bytes!, mimeType: 'application/pdf', initialDirectory: _startDir);
+    final uri = await _saveAs(dialogTitle: 'Save signed PDF', fileName: '$base-signed.pdf', bytes: bytes!, mimeType: 'application/pdf', dir: _startDir);
     if (uri == null) return;
-    if (uri.scheme == 'file') {
-      final f = File(uri.toFilePath());
-      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes!, flush: true);
-    }
     _toast('Signed by ${req.id.name} and saved. Any later change to that file will show the signature as invalid.');
   }
 
@@ -1133,7 +1104,7 @@ class _HomeState extends State<Home> {
   /// New text takes the font (and size and style) of the document text nearest to it.
   Future<void> _matchNewText(PageItem p, Annot a) async {
     if (!s.matchFont || p.src < 0 || s.intrinsicRot(p) != 0) return;
-    s.ensureLines(p);
+    await s.ensureLines(p);
     final lines = s.linesOf(p).where((l) => !l.ocr && l.font.isNotEmpty && !s.coveredByWhiteout(p, l.bounds)).toList();
     if (lines.isEmpty) return;
     final at = a.a + Offset(0, a.size * .6);
@@ -1392,7 +1363,7 @@ class _HomeState extends State<Home> {
     if (s.totalRot(p) != 0) return _toast('Turn the page upright to recognise text in it');
     final ai = s.ai;
     final engine = ai.available(ai.engine) ? ai.engine : Engine.device;
-    s.ensureLines(p);
+    await s.ensureLines(p);
     final pdfLines = s.intrinsicRot(p) == 0
         ? s.linesOf(p).where((l) => !l.ocr && area.inflate(2).contains(l.bounds.center) && !s.coveredByWhiteout(p, l.bounds)).toList()
         : <TLine>[];
@@ -1556,13 +1527,9 @@ class _HomeState extends State<Home> {
       ext = e;
     });
     if (out == null || !mounted) return;
-    final uri = await FilePicker.saveFile(
-        dialogTitle: 'Export ${fmt.label}', fileName: '$base.$ext', bytes: out!, mimeType: ext == 'zip' ? 'application/zip' : fmt.mime, initialDirectory: _startDir);
+    final uri = await _saveAs(
+        dialogTitle: 'Export ${fmt.label}', fileName: '$base.$ext', bytes: out!, mimeType: ext == 'zip' ? 'application/zip' : fmt.mime, dir: _startDir);
     if (uri == null) return;
-    if (uri.scheme == 'file') {
-      final f = File(uri.toFilePath());
-      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(out!, flush: true);
-    }
     _toast('Exported ${list.length} page${list.length == 1 ? '' : 's'} to ${fmt.label}');
   }
 
@@ -1597,11 +1564,7 @@ class _HomeState extends State<Home> {
                     onPressed: () async {
                       final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
                       final bytes = Uint8List.fromList(utf8.encode(c.text));
-                      final uri = await FilePicker.saveFile(dialogTitle: 'Save text', fileName: '$base-ocr.$ext', bytes: bytes, mimeType: ext == 'csv' ? 'text/csv' : 'text/plain');
-                      if (uri != null && uri.scheme == 'file') {
-                        final f = File(uri.toFilePath());
-                        if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes, flush: true);
-                      }
+                      final uri = await _saveAs(dialogTitle: 'Save text', fileName: '$base-ocr.$ext', bytes: bytes, mimeType: ext == 'csv' ? 'text/csv' : 'text/plain');
                       if (uri != null) _toast('Saved');
                     },
                     child: Text('Save as .$ext')),
@@ -1668,11 +1631,7 @@ class _HomeState extends State<Home> {
     if (im == null) return;
     final jpg = im.bytes.length > 3 && im.bytes[0] == 0xFF && im.bytes[1] == 0xD8;
     final base = s.title.replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-    final uri = await FilePicker.saveFile(dialogTitle: 'Save image', fileName: '$base-image.${jpg ? 'jpg' : 'png'}', bytes: im.bytes, mimeType: jpg ? 'image/jpeg' : 'image/png');
-    if (uri != null && uri.scheme == 'file') {
-      final f = File(uri.toFilePath());
-      if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(im.bytes, flush: true);
-    }
+    final uri = await _saveAs(dialogTitle: 'Save image', fileName: '$base-image.${jpg ? 'jpg' : 'png'}', bytes: im.bytes, mimeType: jpg ? 'image/jpeg' : 'image/png');
     if (uri != null) _toast('Image saved');
   }
 
@@ -2522,12 +2481,13 @@ class _HomeState extends State<Home> {
       return StartPage(
         recents: host!.recents,
         accent: accent,
-        onPick: _pickOpen,
+        onPick: () => _pickOpen(),
         onOpen: _openRecent,
         onOpenNewTab: (r) async {
-          final got = await _readRecent(r);
-          if (got == null) return _toast('That file can’t be opened any more');
-          await host!.openInNewTab(bytes: got.$1, name: r.name, path: r.path, uri: got.$2);
+          await _run('Opening…', () async {
+            final (bytes, uri) = await _readRecent(r);
+            await host!.openInNewTab(bytes: bytes, name: r.name, path: r.path, uri: uri);
+          });
         },
         onOpenFrom: _openFromCloud,
       );
@@ -2582,6 +2542,8 @@ class _HomeState extends State<Home> {
               physics: s.scrollLocked ? const NeverScrollableScrollPhysics() : null,
               padding: const EdgeInsets.only(top: _gap, bottom: 80),
               itemCount: s.pages.length,
+              // heights are known: jumping far into a long document doesn't build the pages between
+              itemExtentBuilder: (i, _) => i < s.pages.length ? s.viewSize(s.pages[i]).height * s.zoom + _gap : null,
               itemBuilder: (c, i) => Padding(
                 padding: const EdgeInsets.only(bottom: _gap),
                 child: Center(
@@ -2723,11 +2685,11 @@ class _HomeState extends State<Home> {
           body: SafeArea(
             child: Stack(children: [
               body,
-              if (_busy)
+              if (_busy || fileProgress.value != null)
                 Positioned.fill(
                   child: ColoredBox(
                     color: Colors.black26,
-                    child: Center(child: Card(child: Padding(padding: const EdgeInsets.all(20), child: Row(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(width: 16), Text(_busyText)])))),
+                    child: Center(child: Card(child: Padding(padding: const EdgeInsets.all(20), child: Row(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(width: 16), Flexible(child: Text(fileProgress.value ?? _busyText)), if (isAndroid && fileProgress.value != null) const TextButton(onPressed: cancelTransfer, child: Text('Cancel'))])))),
                   ),
                 ),
             ]),
@@ -2750,6 +2712,13 @@ class _Thumb extends StatefulWidget {
 class _ThumbState extends State<_Thumb> {
   ui.Image? _img;
   String _key = '';
+
+  @override
+  void dispose() {
+    _img?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = widget.s, p = widget.page;
@@ -2760,8 +2729,13 @@ class _ThumbState extends State<_Thumb> {
       final key = '${p.src}:${p.index}';
       if (key != _key) {
         _key = key;
-        PageRenderer.render(s, p, 260).then((im) {
-          if (mounted && _key == key) setState(() => _img = im);
+        PageRenderer.render(s, p, 260, wanted: () => mounted && _key == key).then((im) {
+          if (im == null) return;
+          if (!mounted || _key != key) return im.dispose();
+          setState(() {
+            _img?.dispose();
+            _img = im;
+          });
         });
       }
     }

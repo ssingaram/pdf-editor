@@ -107,7 +107,8 @@ class RecentDoc {
 
   String? get openable => path ?? copy;
   String get folder => path == null ? '' : File(path!).parent.path;
-  bool get exists => uri != null || (openable != null && File(openable!).existsSync());
+  bool missing = false; // set by [Recents.check]
+  bool get exists => uri != null || (openable != null && !missing);
   CloudPlace? get cloud => Cloud.placeOf(path: path, uri: uri);
 
   Map<String, dynamic> toJson() => {'name': name, 'path': path, 'copy': copy, 'uri': uri, 'time': time.millisecondsSinceEpoch, 'pages': pages, 'size': size, 'locked': locked, 'thumb': thumb};
@@ -138,9 +139,23 @@ class Recents extends ChangeNotifier {
       items = [...items, ...saved.where((r) => !items.any((x) => x.path != null && x.path == r.path))];
       lastDir ??= p.getString('lastDir');
       notifyListeners();
+      check();
     } catch (e) {
       debugPrint('recents: $e');
     }
+  }
+
+  /// See which files are still there (in the background: cloud folders can be slow to answer).
+  Future<void> check() async {
+    await Future.wait([
+      for (final r in [...items])
+        if (r.uri == null && r.openable != null)
+          File(r.openable!).exists().then((ok) {
+            if (r.missing == !ok) return;
+            r.missing = !ok;
+            notifyListeners();
+          }, onError: (_) {})
+    ]);
   }
 
   Future<void> _save() async {
@@ -164,7 +179,7 @@ class Recents extends ChangeNotifier {
   /// Remember the document just opened in [s].
   Future<void> add(EditorState s) async {
     if (kIsWeb || s.sources.isEmpty) return;
-    final src = s.sources.first;
+    final src = s.sources.first, count = s.pages.length;
     final path = src.path;
     if (path != null) {
       lastDir = File(path).parent.path;
@@ -215,7 +230,7 @@ class Recents extends ChangeNotifier {
             copy: copy,
             uri: src.uri,
             time: DateTime.now(),
-            pages: src.doc.pages.length,
+            pages: count,
             size: src.original.length,
             locked: src.protection.encrypted,
             thumb: thumb));
@@ -390,11 +405,14 @@ class _StartPageState extends State<StartPage> {
   void initState() {
     super.initState();
     widget.recents.addListener(_changed);
+    Cloud.found.addListener(_changed);
+    widget.recents.check();
   }
 
   @override
   void dispose() {
     widget.recents.removeListener(_changed);
+    Cloud.found.removeListener(_changed);
     super.dispose();
   }
 
@@ -442,9 +460,9 @@ class _StartPageState extends State<StartPage> {
               if (!android)
                 TextButton(
                     onPressed: () {
-                      Cloud.places(refresh: true);
+                      Cloud.warm();
+                      widget.recents.check();
                       Navigator.pop(c);
-                      setState(() {});
                     },
                     child: const Text('Look again')),
               FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK')),

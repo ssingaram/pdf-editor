@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import 'docs.dart';
+import 'doc_worker.dart';
+import 'files.dart';
 import 'fonts.dart';
 import 'image_edit.dart';
 import 'ocr.dart';
@@ -421,7 +423,14 @@ class SourceDoc {
   final String? uri; // Android content URI
   final Uint8List bytes;
   final px.PdfDocument doc;
-  final List<FieldInfo> fields;
+  List<FieldInfo> fields;
+
+  /// Large files are read in the background (null for small ones, which are read directly).
+  DocWorker? worker;
+
+  /// Completes when every page is measured and the form fields are known.
+  Future<void> ready = Future.value();
+  bool isReady = true;
 }
 
 class ImgData {
@@ -447,7 +456,14 @@ class EditorState extends ChangeNotifier {
   final Map<String, OcrPage> ocr = {}; // "src:index" -> OCR result
   final Map<int, Map<String, DocFont>> docFonts = {}; // per source
   final Map<int, sf.PdfDocument> _sfDocs = {};
-  final Set<String> _loadingLines = {};
+  final Map<String, Future<void>> _loadingLines = {};
+
+  /// PDFs from this size on are read by a [DocWorker].
+  static int workerFrom = 1 << 20;
+
+  /// Wait until every open file is completely loaded (before saving).
+  Future<void> ready() => Future.wait([for (final d in sources) d.ready]);
+  bool get isReady => sources.every((d) => d.isReady);
   AiSettings ai = AiSettings();
 
   // In-place editing
@@ -518,7 +534,21 @@ class EditorState extends ChangeNotifier {
   /// Pictures drawn on a page of the original PDF (empty until scanned).
   List<Rect> imageRectsOf(PageItem p) {
     if (p.src < 0) return const [];
-    final m = _imageRects[p.src];
+    final w = sources[p.src].worker;
+    var m = _imageRects[p.src];
+    if (w != null) {
+      // large file: only the pages that are looked at
+      m ??= _imageRects[p.src] = {};
+      if (!m.containsKey(p.index)) {
+        final into = m;
+        into[p.index] = const [];
+        w.ask('images', p.index).then((r) {
+          if (r is! List<List<double>> || r.isEmpty) return;
+          into[p.index] = [for (final v in r) Rect.fromLTRB(v[0], v[1], v[2], v[3])];
+          if (identical(_imageRects[p.src], into)) notifyListeners();
+        });
+      }
+    }
     if (m == null) {
       if (_loadingImageRects.add(p.src)) {
         final src = p.src;
@@ -557,35 +587,46 @@ class EditorState extends ChangeNotifier {
   }
 
   /// Load (once) the text lines of a page with Syncfusion's text extractor.
-  void ensureLines(PageItem p) {
-    if (p.src < 0) return;
+  Future<void> ensureLines(PageItem p) {
     final k = key(p);
-    if (lines.containsKey(k) || _loadingLines.contains(k)) return;
-    _loadingLines.add(k);
-    Future(() {
-      try {
-        final d = _sfDocs[p.src] ??= sf.PdfDocument(inputBytes: sources[p.src].bytes);
-        final ex = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: p.index, endPageIndex: p.index);
-        final edges = _edges[p.src] ??= () {
-          try {
-            return PdfImageFinder.findEdges(sources[p.src].bytes);
-          } catch (_) {
-            return <int, List<List<double>>>{};
-          }
-        }();
-        lines[k] = splitAtBorders(buildLines(ex), edges[p.index] ?? const []);
-      } catch (e) {
-        debugPrint('text extraction failed: $e');
-        lines[k] = const [];
-      }
-      _loadingLines.remove(k);
-      notifyListeners();
-    });
+    if (p.src < 0 || lines.containsKey(k)) return Future.value();
+    return _loadingLines[k] ??= _loadLines(p.src, p.index, k);
+  }
+
+  Future<void> _loadLines(int src, int index, String k) async {
+    final from = sources[src];
+    List<TLine> found = const [];
+    if (from.worker != null) {
+      final r = await from.worker!.ask('lines', index);
+      if (r is List<TLine>) found = r;
+    } else {
+      await Future(() {
+        if (src >= sources.length || !identical(sources[src], from)) return;
+        try {
+          final d = _sfDocs[src] ??= sf.PdfDocument(inputBytes: from.bytes);
+          final ex = sf.PdfTextExtractor(d).extractTextLines(startPageIndex: index, endPageIndex: index);
+          final edges = _edges[src] ??= PdfImageFinder.findEdges(from.bytes);
+          found = splitAtBorders(buildLines(ex), edges[index] ?? const []);
+        } catch (e) {
+          debugPrint('text extraction failed: $e');
+        }
+      });
+    }
+    if (src >= sources.length || !identical(sources[src], from)) return; // closed meanwhile
+    lines[k] = found;
+    _loadingLines.remove(k);
+    notifyListeners();
+  }
+
+  Future<Map<String, DocFont>> _readFonts(SourceDoc d) async {
+    if (d.worker == null) return PdfFontExtractor.extract(d.bytes);
+    final r = await d.worker!.ask('fonts');
+    return r is List<(String, String, Uint8List, Set<int>)> ? PdfFontExtractor.load(r) : {};
   }
 
   /// The embedded font of a source that matches [fontName] (and its style), if it can be reused.
   Future<DocFont?> docFontFor(int src, String fontName, {bool bold = false, bool italic = false}) async {
-    final fonts = docFonts[src] ??= await PdfFontExtractor.extract(sources[src].bytes);
+    final fonts = docFonts[src] ??= await _readFonts(sources[src]);
     final n = normFontName(fontName);
     if (n.isEmpty) return null;
     bool styled(String k, String re) => RegExp(re).hasMatch(k);
@@ -841,13 +882,18 @@ class EditorState extends ChangeNotifier {
 
   // ---------- documents ----------
   Future<void> clear() async {
-    for (final s in sources) {
-      await s.doc.dispose();
+    final closing = [...sources];
+    for (final s in closing) {
+      s.worker?.close();
     }
     for (final d in _sfDocs.values) {
       d.dispose();
     }
     _sfDocs.clear();
+    _edges.clear();
+    _imageRects.clear();
+    _loadingImageRects.clear();
+    _loadingLines.clear();
     lines.clear();
     ocr.clear();
     docFonts.clear();
@@ -858,15 +904,28 @@ class EditorState extends ChangeNotifier {
     pageSel.clear();
     sel = null;
     changed = false;
+    for (final s in closing) {
+      await s.doc.dispose();
+    }
   }
+
+  /// PDFium gets the whole file in memory: reading a large file bit by bit
+  /// through callbacks is far slower. Only the first page is loaded before it
+  /// is shown; the others follow in the background.
+  static Future<px.PdfDocument> _open(Uint8List bytes, String name, [px.PdfPasswordProvider? password]) => px.PdfDocument.openData(bytes,
+      sourceName: name,
+      passwordProvider: password,
+      useProgressiveLoading: true,
+      maxSizeToCacheOnMemory: !kIsWeb && Platform.isAndroid ? 200 << 20 : 2000 << 20);
 
   /// Load a PDF as an additional source and return its index.
   Future<int> addSource(Uint8List bytes, String name, {String? path, String? uri}) async {
     var tries = 0;
     var usedPassword = false;
-    final first = await px.PdfDocument.openData(Uint8List.fromList(bytes),
-        sourceName: name,
-        passwordProvider: askPassword == null
+    final first = await _open(
+        bytes,
+        name,
+        askPassword == null
             ? null
             : () async {
                 final pw = await askPassword!(name, tries++ > 0);
@@ -881,17 +940,50 @@ class EditorState extends ChangeNotifier {
       // Work on an unlocked copy: everything (text, fonts, editing, saving) then just works,
       // and saving writes a PDF without the password.
       try {
+        await first.loadPagesProgressively<void>();
         final clean = await first.encodePdf(removeSecurity: true);
-        doc = await px.PdfDocument.openData(clean, sourceName: name);
+        doc = await _open(clean, name);
         await first.dispose();
         data = clean;
       } catch (e) {
         debugPrint('unlock failed: $e');
       }
     }
-    final fields = readFields(data);
-    sources.add(SourceDoc(name: name, bytes: data, doc: doc, path: path, uri: uri, fields: fields, original: bytes, protection: prot));
-    return sources.length - 1;
+    final src = SourceDoc(name: name, bytes: data, doc: doc, path: path, uri: uri, original: bytes, protection: prot);
+    final big = !kIsWeb && data.length >= workerFrom;
+    if (big) {
+      src.worker = DocWorker(data);
+    } else {
+      src.fields = readFields(data);
+    }
+    sources.add(src);
+    final at = sources.length - 1;
+    src.isReady = false;
+    src.ready = _finishLoading(src);
+    if (!big && doc.pages.length <= 20) await src.ready;
+    return at;
+  }
+
+  /// Measure the remaining pages and find the form fields, after the first page is up.
+  Future<void> _finishLoading(SourceDoc src) async {
+    bool open() => sources.any((x) => identical(x, src));
+    try {
+      await Future.wait([
+        src.doc.loadPagesProgressively<void>(onPageLoadProgress: (done, total, _) {
+          if (!open()) return false;
+          notifyListeners();
+          return true;
+        }),
+        if (src.worker != null)
+          src.worker!.ask('fields').then((r) {
+            if (r is List<FieldInfo>) src.fields = r;
+          }),
+      ]);
+    } catch (e) {
+      debugPrint('loading pages: $e');
+    }
+    src.isReady = true;
+    if (src.worker != null && open()) notifyListeners();
   }
 
   Future<void> openBytes(Uint8List bytes, String name, {String? path, String? uri}) async {
@@ -906,7 +998,7 @@ class EditorState extends ChangeNotifier {
 
   Future<void> openPath(String path) async {
     final f = File(path);
-    await openBytes(await f.readAsBytes(), f.uri.pathSegments.isNotEmpty ? f.uri.pathSegments.last : 'document.pdf', path: path);
+    await openBytes(await readPdfFile(path), f.uri.pathSegments.isNotEmpty ? f.uri.pathSegments.last : 'document.pdf', path: path);
   }
 
   Future<void> appendBytes(Uint8List bytes, String name, {int? at}) async {
@@ -926,10 +1018,21 @@ class EditorState extends ChangeNotifier {
   }
 
   static List<FieldInfo> readFields(Uint8List bytes) {
-    final out = <FieldInfo>[];
     sf.PdfDocument? d;
     try {
       d = sf.PdfDocument(inputBytes: bytes);
+      return fieldsOf(d);
+    } catch (e) {
+      debugPrint('form read failed: $e');
+      return [];
+    } finally {
+      d?.dispose();
+    }
+  }
+
+  static List<FieldInfo> fieldsOf(sf.PdfDocument d) {
+    final out = <FieldInfo>[];
+    try {
       final fields = d.form.fields;
       for (var i = 0; i < fields.count; i++) {
         final f = fields[i];
@@ -956,8 +1059,6 @@ class EditorState extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('form read failed: $e');
-    } finally {
-      d?.dispose();
     }
     return out;
   }

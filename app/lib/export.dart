@@ -185,6 +185,7 @@ Uint8List _redacted(EditorState s, int si, List<PageItem> list) {
 }
 
 Future<Uint8List> buildPdf(EditorState s, List<PageItem> list, {bool flatten = false}) async {
+  await s.ready(); // every page measured, all form fields known
   final used = list.where((p) => p.src >= 0).map((p) => p.src).toSet();
 
   // Fast path: one untouched source (same pages, same order, no rotation) —
@@ -222,7 +223,7 @@ Future<Uint8List> buildPdf(EditorState s, List<PageItem> list, {bool flatten = f
           d.dispose();
         }
       }
-      opened[si] = await px.PdfDocument.openData(Uint8List.fromList(bytes), sourceName: 'src$si');
+      opened[si] = await px.PdfDocument.openData(bytes, sourceName: 'src$si', maxSizeToCacheOnMemory: bytes.length);
     }
     // 2. Assemble the pages, all unrotated.
     final pagesA = <px.PdfPage>[];
@@ -255,7 +256,7 @@ Future<Uint8List> buildPdf(EditorState s, List<PageItem> list, {bool flatten = f
     // 4. Apply the final rotation of each page.
     final turns = [for (final p in list) s.totalRot(p)];
     if (turns.every((t) => t == 0)) return bytesB;
-    final b = await px.PdfDocument.openData(bytesB, sourceName: 'annotated');
+    final b = await px.PdfDocument.openData(bytesB, sourceName: 'annotated', maxSizeToCacheOnMemory: bytesB.length);
     temp.add(b);
     final rotated = [for (var i = 0; i < b.pages.length; i++) b.pages[i].rotatedTo(_rots[turns[i]])];
     b.pages = rotated;

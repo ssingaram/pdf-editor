@@ -36,7 +36,37 @@ class Cloud {
   /// Cloud folders on this computer (empty on Android/web, where the system picker is used).
   static List<CloudPlace> places({bool refresh = false}) {
     if (kIsWeb || Platform.isAndroid || Platform.isIOS) return const [];
-    if (_cache != null && !refresh) return _cache!;
+    if (refresh) {
+      _cache = _find();
+    } else if (_cache == null) {
+      warm();
+    }
+    return _cache ?? const [];
+  }
+
+  /// Changes when the cloud folders have been found.
+  static final ValueNotifier<int> found = ValueNotifier(0);
+  static bool _looking = false;
+
+  /// Look for the cloud folders without holding up the app: a disconnected
+  /// drive or a busy cloud app can take many seconds to answer.
+  static Future<void> warm() async {
+    if (_looking || kIsWeb || Platform.isAndroid || Platform.isIOS) return;
+    _looking = true;
+    try {
+      final r = await compute(_findPlain, 0);
+      _cache = [for (final (i, path, acc) in r) CloudPlace(CloudProvider.values[i], path, account: acc)];
+      found.value++;
+    } catch (e) {
+      debugPrint('cloud folders: $e');
+    } finally {
+      _looking = false;
+    }
+  }
+
+  static List<(int, String, String)> _findPlain(int _) => [for (final p in _find()) (p.provider.index, p.path, p.account)];
+
+  static List<CloudPlace> _find() {
     final out = <CloudPlace>[];
     final seen = <String>{};
     void add(CloudProvider p, String? path, {String account = ''}) {
@@ -110,7 +140,7 @@ class Cloud {
     } catch (e) {
       debugPrint('cloud folders: $e');
     }
-    return _cache = out;
+    return out;
   }
 
   static List<String> _list(String dir) {

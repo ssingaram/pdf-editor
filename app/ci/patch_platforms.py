@@ -36,6 +36,7 @@ if which in ('android', 'all') and os.path.isdir('android'):
             </intent-filter>'''
     def man(s):
         s = re.sub(r'android:label="[^"]*"', 'android:label="PDF Editor"', s, count=1)
+        s = s.replace('<application', '<application\n        android:largeHeap="true"', 1)  # large PDFs
         i = s.index('</intent-filter>') + len('</intent-filter>')
         return s[:i] + filters + s[i:]
     edit('android/app/src/main/AndroidManifest.xml', man)

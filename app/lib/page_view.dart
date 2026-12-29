@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as imgp;
 import 'package:flutter/services.dart';
@@ -11,24 +13,87 @@ import 'package:pdfrx/pdfrx.dart' as px;
 import 'image_edit.dart';
 import 'state.dart';
 
-/// Renders a source page (unrotated) to a ui.Image at a given pixel width.
-class PageRenderer {
-  static final Map<String, ui.Image> _cache = {};
-  static final Map<String, Future<ui.Image?>> _pending = {};
-  static final List<String> _order = [];
+class _RenderJob {
+  _RenderJob(this.s, this.p, this.width, this.key) : doc = s.sources[p.src].doc;
+  final EditorState s;
+  final PageItem p;
+  final px.PdfDocument doc;
+  final int width;
+  final String key;
+  final List<(bool Function(), Completer<ui.Image?>)> waiting = [];
+}
 
-  static Future<ui.Image?> render(EditorState s, PageItem p, int pxWidth) {
+/// Renders a source page (unrotated) to a ui.Image at a given pixel width.
+/// Pages asked for last come first, and pages scrolled past are skipped.
+class PageRenderer {
+  static final Map<String, ui.Image> _cache = {}; // oldest use first
+  static final Map<String, _RenderJob> _jobs = {};
+  static final List<_RenderJob> _queue = [];
+  static int _running = 0, _bytes = 0;
+
+  /// Memory for rendered pages: counted in bytes, as one zoomed-in page can take 90 MB.
+  static final int maxBytes = !kIsWeb && Platform.isAndroid ? 160 << 20 : 512 << 20;
+
+  static int _size(ui.Image i) => i.width * i.height * 4;
+
+  /// The returned image belongs to the caller, who disposes it. Null if it
+  /// failed or [wanted] had turned false by the time its turn came.
+  static Future<ui.Image?> render(EditorState s, PageItem p, int pxWidth, {bool Function()? wanted}) {
     final key = '${identityHashCode(s.sources[p.src].doc)}:${p.index}:$pxWidth'; // unique across tabs
-    final hit = _cache[key];
-    if (hit != null) return Future.value(hit);
-    return _pending[key] ??= _doRender(s, p, pxWidth, key);
+    final hit = _cache.remove(key);
+    if (hit != null) {
+      _cache[key] = hit; // most recently used
+      return Future.value(hit.clone());
+    }
+    var job = _jobs[key];
+    if (job == null) {
+      job = _jobs[key] = _RenderJob(s, p, pxWidth, key);
+      _queue.add(job);
+    }
+    final c = Completer<ui.Image?>();
+    job.waiting.add((wanted ?? () => true, c));
+    scheduleMicrotask(_next);
+    return c.future;
   }
 
-  static Future<ui.Image?> _doRender(EditorState s, PageItem p, int pxWidth, String key) async {
+  static void _next() {
+    while (_running < 2 && _queue.isNotEmpty) {
+      final job = _queue.removeLast();
+      if (!job.waiting.any((w) => w.$1())) {
+        _finish(job, null);
+        continue;
+      }
+      _running++;
+      _draw(job).then((im) {
+        _running--;
+        _finish(job, im);
+        _next();
+      });
+    }
+  }
+
+  static void _finish(_RenderJob job, ui.Image? im) {
+    _jobs.remove(job.key);
+    for (final (_, c) in job.waiting) {
+      c.complete(im?.clone());
+    }
+    if (im == null) return;
+    _cache[job.key] = im;
+    _bytes += _size(im);
+    while (_bytes > maxBytes && _cache.isNotEmpty) {
+      final old = _cache.remove(_cache.keys.first)!;
+      _bytes -= _size(old);
+      old.dispose();
+    }
+  }
+
+  static Future<ui.Image?> _draw(_RenderJob job) async {
     try {
-      final page = s.sources[p.src].doc.pages[p.index];
-      final base = s.baseSize(p);
-      final w = pxWidth, h = (pxWidth * base.height / base.width).round();
+      final page = await job.doc.pages[job.p.index].waitForLoaded(timeout: const Duration(seconds: 30));
+      if (page == null) return null;
+      final turned = page.rotation.index.isOdd;
+      final bw = turned ? page.height : page.width, bh = turned ? page.width : page.height;
+      final w = job.width, h = (job.width * bh / bw).round();
       final im = await page.render(width: w, height: h, fullWidth: w.toDouble(), fullHeight: h.toDouble(),
           backgroundColor: 0xFFFFFFFF, rotationOverride: px.PdfPageRotation.none);
       if (im == null) return null;
@@ -36,17 +101,10 @@ class PageRenderer {
       ui.decodeImageFromPixels(im.pixels, im.width, im.height, ui.PixelFormat.bgra8888, c.complete);
       final out = await c.future;
       im.dispose();
-      _cache[key] = out;
-      _order.add(key);
-      while (_order.length > 60) {
-        _cache.remove(_order.removeAt(0))?.dispose();
-      }
       return out;
     } catch (e) {
       debugPrint('render failed: $e');
       return null;
-    } finally {
-      _pending.remove(key);
     }
   }
 
@@ -55,7 +113,7 @@ class PageRenderer {
       i.dispose();
     }
     _cache.clear();
-    _order.clear();
+    _bytes = 0;
   }
 }
 
@@ -821,9 +879,20 @@ class _PageWidgetState extends State<PageWidget> {
     final key = '${p.src}:${p.index}:$bucket';
     if (key == _imgKey) return;
     _imgKey = key;
-    PageRenderer.render(s, p, bucket).then((im) {
-      if (mounted && _imgKey == key) setState(() => _img = im);
+    PageRenderer.render(s, p, bucket, wanted: () => mounted && _imgKey == key).then((im) {
+      if (im == null) return;
+      if (!mounted || _imgKey != key) return im.dispose();
+      setState(() {
+        _img?.dispose();
+        _img = im;
+      });
     });
+  }
+
+  @override
+  void dispose() {
+    _img?.dispose();
+    super.dispose();
   }
 
   Offset _pt(Offset local) => local / s.zoom;

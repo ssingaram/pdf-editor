@@ -105,7 +105,7 @@ bool get deviceOcrSupported => !kIsWeb && (Platform.isAndroid || Platform.isIOS 
 
 /// Renders a page (unrotated) to PNG; returns the bytes and the pixels-per-point scale.
 Future<(Uint8List, double)> renderPagePng(EditorState s, PageItem p, {int longSide = 2600}) async {
-  final page = s.sources[p.src].doc.pages[p.index];
+  final page = await s.sources[p.src].doc.pages[p.index].ensureLoaded();
   final base = s.baseSize(p);
   final k = longSide / (base.width > base.height ? base.width : base.height);
   final w = (base.width * k).round(), h = (base.height * k).round();

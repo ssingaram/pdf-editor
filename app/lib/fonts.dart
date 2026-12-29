@@ -92,10 +92,37 @@ int _familySeq = 0;
 
 /// Extracts embedded TrueType/OpenType fonts from PDF bytes (keyed by normalised name).
 class PdfFontExtractor {
-  static Future<Map<String, DocFont>> extract(Uint8List pdf) async {
+  static Future<Map<String, DocFont>> extract(Uint8List pdf) => load(collect(pdf));
+
+  /// Make collected fonts usable for text on screen.
+  static Future<Map<String, DocFont>> load(List<(String, String, Uint8List, Set<int>)> fonts) async {
     final out = <String, DocFont>{};
+    for (final (key, name, bytes, chars) in fonts) {
+      final df = DocFont(name, bytes, chars);
+      try {
+        df.family = 'docfont${_familySeq++}';
+        await ui.loadFontFromList(bytes, fontFamily: df.family);
+      } catch (_) {
+        df.family = null;
+      }
+      out.putIfAbsent(key, () => df);
+    }
+    return out;
+  }
+
+  /// In a [DocWorker]: keep the parsed file between requests.
+  static bool keepParsed = false;
+  static _Objects? _parsed;
+  static _Objects _objects(Uint8List pdf) => keepParsed ? _parsed ??= _parseObjects(pdf) : _parseObjects(pdf);
+
+  /// False when the file certainly has no form, so it needn't be searched for fields.
+  static bool mayHaveForm(Uint8List pdf) => _objects(pdf).dicts.values.any((d) => d.contains('/AcroForm'));
+
+  /// The embedded fonts: (key, name, font file, characters).
+  static List<(String, String, Uint8List, Set<int>)> collect(Uint8List pdf) {
+    final out = <(String, String, Uint8List, Set<int>)>[];
     try {
-      final o = _parseObjects(pdf);
+      final o = _objects(pdf);
       final fontDict = RegExp(r'/Type\s*/Font\b');
       for (final e in o.dicts.entries) {
         final d = e.value;
@@ -112,14 +139,7 @@ class PdfFontExtractor {
           final name = _unescape(base).replaceFirst(RegExp(r'^[A-Z]{6}\+'), '');
           final rebuilt = rebuildFont(ttf, uni, name);
           if (rebuilt == null) continue;
-          final df = DocFont(name, rebuilt, uni.keys.toSet());
-          try {
-            df.family = 'docfont${_familySeq++}';
-            await ui.loadFontFromList(rebuilt, fontFamily: df.family);
-          } catch (_) {
-            df.family = null;
-          }
-          out.putIfAbsent(normFontName(base), () => df);
+          out.add((normFontName(base), name, rebuilt, uni.keys.toSet()));
         } catch (err) {
           debugPrint('font $base skipped: $err');
         }
@@ -585,6 +605,9 @@ class PdfFontExtractor {
   static _Objects _parseObjects(Uint8List b) {
     final text = latin1.decode(b, allowInvalid: true);
     final o = _Objects();
+    for (final m in RegExp(r'/Root\s+(\d+)\s+\d+\s+R').allMatches(text)) {
+      o.root = int.parse(m.group(1)!);
+    }
     final re = RegExp(r'(\d+)\s+(\d+)\s+obj\b');
     for (final m in re.allMatches(text)) {
       final num = int.parse(m.group(1)!);
@@ -691,6 +714,7 @@ class PdfFontExtractor {
 }
 
 class _Objects {
+  int? root; // object number of the document catalogue
   final Map<int, String> dicts = {};
   final Map<int, String> streamDicts = {};
   final Map<int, Uint8List> streams = {};
@@ -957,15 +981,15 @@ _M _mul(_M m, _M n) => [
 /// Where pictures are drawn on each page of a PDF.
 class PdfImageFinder {
   /// page index -> [left, top, right, bottom] in unrotated page points (top-left origin).
-  static Map<int, List<List<double>>> findAll(Uint8List pdf) => _scan(pdf, false);
+  static Map<int, List<List<double>>> findAll(Uint8List pdf, {int? only}) => _scan(pdf, false, only);
 
   /// Vertical lines drawn on each page (box and table borders): [x, top, x, bottom].
-  static Map<int, List<List<double>>> findEdges(Uint8List pdf) => _scan(pdf, true);
+  static Map<int, List<List<double>>> findEdges(Uint8List pdf, {int? only}) => _scan(pdf, true, only);
 
-  static Map<int, List<List<double>>> _scan(Uint8List pdf, bool edges) {
+  static Map<int, List<List<double>>> _scan(Uint8List pdf, bool edges, int? only) {
     final out = <int, List<List<double>>>{};
     try {
-      final o = PdfFontExtractor._parseObjects(pdf);
+      final o = PdfFontExtractor._objects(pdf);
       final cache = <int, dynamic>{};
       dynamic obj(int n) => cache.putIfAbsent(n, () {
             final body = o.dicts[n] ?? o.streamDicts[n];
@@ -978,10 +1002,8 @@ class PdfImageFinder {
         return v;
       }
 
-      final text = latin1.decode(pdf, allowInvalid: true);
-      final roots = RegExp(r'/Root\s+(\d+)\s+\d+\s+R').allMatches(text).toList();
-      if (roots.isEmpty) return out;
-      final root = res(_Rf(int.parse(roots.last.group(1)!)));
+      if (o.root == null) return out;
+      final root = res(_Rf(o.root!));
       if (root is! Map) return out;
       final pages = <(int, Map, dynamic, dynamic)>[]; // (obj, dict, resources, box)
       void walk(dynamic node, dynamic inhRes, dynamic inhBox, int num, int depth) {
@@ -1001,6 +1023,7 @@ class PdfImageFinder {
       final pr = root['Pages'];
       walk(pr, null, null, pr is _Rf ? pr.n : -1, 0);
       for (var pi = 0; pi < pages.length; pi++) {
+        if (only != null && pi != only) continue;
         final (_, d, r, boxV) = pages[pi];
         final box = res(boxV);
         if (box is! List || box.length < 4) continue;

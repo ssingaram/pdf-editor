@@ -1,13 +1,14 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import 'cloud.dart';
 import 'docs.dart';
+import 'files.dart';
 import 'home.dart';
 import 'state.dart';
 
@@ -38,6 +39,7 @@ class _PdfEditorAppState extends State<PdfEditorApp> implements TabHost {
   void initState() {
     super.initState();
     _recents.load();
+    Cloud.warm();
     final paths = widget.args.where((p) => p.toLowerCase().endsWith('.pdf')).toList();
     for (var i = 0; i < paths.length; i++) {
       final s = i == 0 ? tabs.first : EditorState();
@@ -47,7 +49,9 @@ class _PdfEditorAppState extends State<PdfEditorApp> implements TabHost {
     openChannel.setMethodCallHandler(_onPlatform);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        _incoming(await openChannel.invokeMethod<dynamic>('getPending'));
+        fileProgress.value = isAndroid ? 'Getting the file…' : null;
+        final file = await openChannel.invokeMethod<dynamic>('getPending').whenComplete(() => fileProgress.value = null);
+        await _incoming(file);
       } on MissingPluginException {
         // not available on this platform
       } catch (e) {
@@ -57,42 +61,47 @@ class _PdfEditorAppState extends State<PdfEditorApp> implements TabHost {
   }
 
   Future<dynamic> _onPlatform(MethodCall call) async {
+    if (call.method == 'progress') onTransferProgress(call.arguments);
     if (call.method == 'openFile' || call.method == 'openPaths') _incoming(call.arguments);
     return null;
   }
 
   /// Files handed to the app (double-click, "Open with", share): each in its own tab.
-  void _incoming(dynamic data) {
+  Future<void> _incoming(dynamic data) async {
     if (data == null) return;
     if (data is List) {
       for (final p in data) {
         openInNewTab(path: p.toString());
       }
-    } else if (data is Map && data['bytes'] is Uint8List) {
-      openInNewTab(bytes: data['bytes'] as Uint8List, name: (data['name'] ?? 'document.pdf').toString(), uri: data['uri']?.toString());
+    } else if (data is Map && data['error'] != null) {
+      _say(data['error']);
+    } else {
+      try {
+        final f = await fromAndroid(data);
+        if (f != null) await openInNewTab(bytes: f.bytes, name: f.name, uri: f.uri);
+      } catch (e) {
+        _say(e);
+      }
     }
+  }
+
+  void _say(Object message) {
+    debugPrint('$message');
+    final ctx = _nav.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(message is FileProblem || message is String ? '$message' : 'The file couldn’t be opened: $message'), behavior: SnackBarBehavior.floating));
   }
 
   @override
   Future<void> openInNewTab({String? path, Uint8List? bytes, String? name, String? uri}) async {
-    if (path == null && bytes == null && !kIsWeb && Platform.isAndroid) {
-      // system picker: phone storage, Google Drive, OneDrive, Dropbox… (saved back in place)
-      try {
-        final m = await openChannel.invokeMethod<Map>('openDocument');
-        if (m == null || m['bytes'] is! Uint8List) return;
-        bytes = m['bytes'] as Uint8List;
-        name = (m['name'] ?? 'document.pdf').toString();
-        uri = m['uri']?.toString();
-      } catch (_) {}
-    }
     if (path == null && bytes == null) {
-      final d = _recents.lastDir;
-      final f = await FilePicker.pickFile(
-          type: FileType.custom, allowedExtensions: ['pdf'], initialDirectory: d != null && !kIsWeb && Directory(d).existsSync() ? d : null);
-      if (f == null) return;
-      bytes = await f.readAsBytes();
-      name = f.name;
-      path = kIsWeb || Platform.isAndroid ? null : f.path;
+      try {
+        final f = await pickPdf(dir: _recents.lastDir);
+        if (f == null) return;
+        (path, bytes, name, uri) = (f.path, f.bytes, f.name, f.uri);
+      } catch (e) {
+        return _say(e);
+      }
     }
     // reuse the current tab if it has nothing open
     final here = tabs[cur];
