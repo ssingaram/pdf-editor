@@ -59,7 +59,9 @@ bool sameText(List<TLine> lines, String page) {
   if (_junk(pa) > .02) return false;
   final ws = RegExp(r'\s+');
   if (_overlap(pa.replaceAll(ws, '').split(''), pb.replaceAll(ws, '').split('')) < .97) return false;
-  return _overlap(pa.split(ws).where((w) => w.isNotEmpty), pb.split(ws).where((w) => w.isNotEmpty)) >= .8;
+  // widely spaced letters (S E R I A L) are one word
+  final joined = pb.replaceAllMapped(RegExp(r'(?<!\S)\S(?: \S){3,}(?!\S)'), (m) => m[0]!.replaceAll(' ', ''));
+  return _overlap(pa.split(ws).where((w) => w.isNotEmpty), joined.split(ws).where((w) => w.isNotEmpty)) >= .8;
 }
 
 /// [found] if it is right, else the lines as PDFium reads them.

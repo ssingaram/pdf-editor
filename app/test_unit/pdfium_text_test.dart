@@ -66,6 +66,7 @@ void main() {
         final raw = (await d.pages.first.loadText())!.fullText;
         print('$f same=${sameText(a, raw)} PDFIUM ${b.map((l) => '${l.text} ${l.bounds} ${l.size} ${l.font} ${l.bold}').toList()}');
         expect(b, isNotEmpty);
+        expect(sameText(a, raw), isTrue, reason: '$f was read correctly before');
         var matched = 0;
         for (final l in b) {
           for (final o in a.where((o) => o.text == l.text)) {
@@ -112,7 +113,6 @@ void main() {
     await tester.runAsync(() async {
       await SystemFonts.find('TestSerif');
       await s.openPath('test_unit/fixtures/twobyte.pdf');
-      await s.ensureLines(s.pages.first);
       await s.docFontFor(0, 'TestSerif');
     });
     s.zoom = 1;
@@ -120,6 +120,12 @@ void main() {
     s.tool = Tool.edittext;
     s.touch();
     await tester.pump();
+    // the page asks for its lines on the test clock, PDFium answers on the real one
+    for (var i = 0; i < 40 && s.linesOf(s.pages.first).isEmpty; i++) {
+      s.ensureLines(s.pages.first);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    }
     final l = s.linesOf(s.pages.first)[1];
     final at = tester.getTopLeft(find.byType(PageWidget).first) + l.bounds.center;
     final g = await tester.startGesture(at, kind: PointerDeviceKind.mouse, buttons: kPrimaryButton);

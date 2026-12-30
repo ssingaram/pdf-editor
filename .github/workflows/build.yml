@@ -46,7 +46,7 @@ jobs:
       - run: flutter pub get
       - run: rustup update stable && cargo build --release --locked --manifest-path ../native/bookcore/Cargo.toml
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings lib
-      - run: flutter test test_unit --reporter expanded
+      - run: flutter test test_unit --timeout 90s --reporter expanded
         env: { BOOKCORE_LIB: "${{ github.workspace }}/native/bookcore/target/release/libbookcore.so" }
 
   android:
