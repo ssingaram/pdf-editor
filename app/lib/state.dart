@@ -19,6 +19,7 @@ import 'files.dart';
 import 'fonts.dart';
 import 'image_edit.dart';
 import 'ocr.dart';
+import 'pdfium_text.dart';
 
 /// Annotation kinds the editor can add.
 enum AType { text, highlight, pen, rect, line, whiteout, image }
@@ -598,8 +599,11 @@ class EditorState extends ChangeNotifier {
   /// Load (once) the text lines of a page with Syncfusion's text extractor.
   Future<void> ensureLines(PageItem p) {
     final k = key(p);
-    if (p.src < 0 || lines.containsKey(k)) return Future.value();
-    return _loadingLines[k] ??= _loadLines(p.src, p.index, k);
+    if (p.src < 0) return Future.value();
+    final busy = _loadingLines[k];
+    if (busy != null) return busy;
+    if (lines.containsKey(k)) return Future.value();
+    return _loadingLines[k] = _loadLines(p.src, p.index, k);
   }
 
   Future<void> _loadLines(int src, int index, String k) async {
@@ -621,10 +625,23 @@ class EditorState extends ChangeNotifier {
         }
       });
     }
-    if (src >= sources.length || !identical(sources[src], from)) return; // closed meanwhile
-    lines[k] = found;
+    bool closed() => src >= sources.length || !identical(sources[src], from);
+    if (closed()) return;
+    // shown at once, unless it is plainly wrong; then checked against what PDFium reads
+    if (!looksGarbled(found)) {
+      lines[k] = found;
+      notifyListeners();
+    }
+    final right = await verifiedLines(from.doc, index, found, () async {
+      final r = from.worker == null ? (_edges[src] ??= PdfImageFinder.findEdges(from.bytes))[index] : await from.worker!.ask('edges', index);
+      return r is List<List<double>> ? r : const [];
+    });
+    if (closed()) return;
     _loadingLines.remove(k);
-    notifyListeners();
+    if (!identical(lines[k], right)) {
+      lines[k] = right;
+      notifyListeners();
+    }
   }
 
   Future<Map<String, DocFont>> _readFonts(SourceDoc d) async {

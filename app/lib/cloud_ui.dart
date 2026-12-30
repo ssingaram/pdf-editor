@@ -10,14 +10,14 @@ String _message(Object e) => e is FileProblem ? e.message : 'Something went wron
 
 /// Sign in to a service, setting the app up for it first if needed. Null: cancelled.
 Future<CloudAccount?> connectCloud(BuildContext context, CloudKind k) async {
-  if (!await CloudSetup.ready(k)) {
+  if (!await CloudSetup.ready(k) || await CloudSetup.check(k) != null) {
     if (!context.mounted || !await cloudSetupDialog(context, k)) return null;
   }
   if (!context.mounted) return null;
   final stop = Completer<void>();
   Uri? page;
   final nav = Navigator.of(context, rootNavigator: true), bar = ScaffoldMessenger.maybeOf(context);
-  var open = true;
+  var open = true, fix = false;
   unawaited(showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -29,6 +29,12 @@ Future<CloudAccount?> connectCloud(BuildContext context, CloudKind k) async {
               Flexible(child: Text('Sign in on the page that opened in your browser, then come back here.')),
             ]),
             actions: [
+              TextButton(
+                  onPressed: () {
+                    fix = true;
+                    Navigator.pop(c);
+                  },
+                  child: const Text('It shows “invalid client”')),
               TextButton(
                   onPressed: () {
                     if (page != null) CloudAccounts.openBrowser(page!);
@@ -45,6 +51,7 @@ Future<CloudAccount?> connectCloud(BuildContext context, CloudKind k) async {
     bar?.showSnackBar(SnackBar(content: Text('${a.label} is connected'), behavior: SnackBarBehavior.floating));
     return a;
   } on CloudCancelled {
+    if (fix && context.mounted && await cloudSetupDialog(context, k) && context.mounted) return connectCloud(context, k);
     return null;
   } catch (e) {
     bar?.showSnackBar(SnackBar(content: Text(_message(e)), behavior: SnackBarBehavior.floating, duration: const Duration(seconds: 8)));
@@ -60,10 +67,12 @@ Future<bool> cloudSetupDialog(BuildContext context, CloudKind k) async {
   final id = TextEditingController(text: await CloudSetup.get('${k.name}.id'));
   final secret = TextEditingController(text: ms ? '' : await CloudSetup.get('gdrive.secret'));
   if (!context.mounted) return false;
+  var wrong = id.text.isEmpty ? null : CloudSetup.problem(k, id.text, secret.text);
   final portal = Uri.parse(ms ? 'https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade' : 'https://console.cloud.google.com/auth/clients');
   final ok = await showDialog<bool>(
       context: context,
-      builder: (c) => AlertDialog(
+      builder: (c) => StatefulBuilder(
+          builder: (c, set) => AlertDialog(
             title: Text('App registration: ${k.label}'),
             content: SizedBox(
               width: 520,
@@ -80,7 +89,8 @@ Future<bool> cloudSetupDialog(BuildContext context, CloudKind k) async {
                           '2.  Turn on the Google Drive API for it.\n'
                           '3.  Audience: External. Add your own Google address as a test user.\n'
                           '4.  Clients: create one of type Desktop app.\n'
-                          '5.  Copy its client ID and client secret into the boxes here.'),
+                          '5.  Copy its client ID (it ends in .apps.googleusercontent.com) and client secret into the boxes here. '
+                              'A new client can take a few minutes to start working.'),
                   const SizedBox(height: 8),
                   TextButton.icon(onPressed: () => CloudAccounts.openBrowser(portal), icon: const Icon(Icons.open_in_new, size: 18), label: Text(ms ? 'Open Microsoft Entra' : 'Open Google Cloud console')),
                   const SizedBox(height: 8),
@@ -89,14 +99,21 @@ Future<bool> cloudSetupDialog(BuildContext context, CloudKind k) async {
                     const SizedBox(height: 12),
                     TextField(controller: secret, autocorrect: false, decoration: const InputDecoration(labelText: 'Client secret', border: OutlineInputBorder())),
                   ],
+                  if (wrong != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(wrong!, style: TextStyle(color: Theme.of(c).colorScheme.error))),
                 ]),
               ),
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+              FilledButton(
+                  onPressed: () {
+                    final w = CloudSetup.problem(k, id.text, secret.text);
+                    if (w == null) return Navigator.pop(c, true);
+                    set(() => wrong = w);
+                  },
+                  child: const Text('Save')),
             ],
-          ));
+          )));
   if (ok != true) return false;
   await CloudSetup.set('${k.name}.id', id.text);
   if (!ms) await CloudSetup.set('gdrive.secret', secret.text);

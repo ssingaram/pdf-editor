@@ -74,6 +74,8 @@ class DocWorker {
             final ex = sf.PdfTextExtractor(open()).extractTextLines(startPageIndex: page, endPageIndex: page);
             final edges = PdfImageFinder.findEdges(bytes, only: page)[page];
             r = splitAtBorders(buildLines(ex), edges ?? const []);
+          case 'edges':
+            r = PdfImageFinder.findEdges(bytes, only: page)[page] ?? <List<double>>[];
           case 'images':
             r = PdfImageFinder.findAll(bytes, only: page)[page] ?? <List<double>>[];
           case 'fonts':

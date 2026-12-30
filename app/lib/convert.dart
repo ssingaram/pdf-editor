@@ -13,6 +13,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 import 'export.dart' show makeZip;
 import 'fonts.dart';
 import 'ocr.dart' show deviceOcr, deviceOcrSupported;
+import 'pdfium_text.dart';
 import 'state.dart';
 
 /// Formats a PDF can be exported to.
@@ -87,6 +88,7 @@ Future<List<PageInfo>> analysePdf(Uint8List pdf,
         } catch (e) {
           debugPrint('text on page ${i + 1}: $e');
         }
+        info.lines = await verifiedLines(doc, i, info.lines, () async => edges[i] ?? const []);
       }
       final rects = [
         for (final v in picRects[i] ?? const <List<double>>[])

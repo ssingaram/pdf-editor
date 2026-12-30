@@ -52,6 +52,28 @@ class CloudSetup {
 
   static Future<void> set(String key, String value) async => (await SharedPreferences.getInstance()).setString('cloud.$key', value.trim());
 
+  /// What is wrong with a registration as typed, in words; null: it looks right.
+  /// (Microsoft and Google only say "invalid client" on their own page.)
+  static String? problem(CloudKind k, String id, [String secret = '']) {
+    id = id.trim();
+    secret = secret.trim();
+    final google = RegExp(r'^\d+(-[A-Za-z0-9_]+)?\.apps\.googleusercontent\.com$'), guid = RegExp(r'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$');
+    if (k == CloudKind.onedrive) {
+      if (guid.hasMatch(id)) return null;
+      if (google.hasMatch(id)) return 'This is a Google client ID. OneDrive needs the one from Microsoft Entra.';
+      return 'This isn’t an Application (client) ID. It looks like 1a2b3c4d-1234-1234-1234-1a2b3c4d5e6f.';
+    }
+    if (id.startsWith('GOCSPX-')) return 'This is the client secret. The client ID goes in the first box and ends in .apps.googleusercontent.com.';
+    if (guid.hasMatch(id)) return 'This is a Microsoft ID. Google Drive needs the client ID from Google Cloud.';
+    if (id.contains('@')) return 'This is an e-mail address. The client ID ends in .apps.googleusercontent.com.';
+    if (!google.hasMatch(id)) return 'This isn’t a complete client ID. It starts with a number and ends in .apps.googleusercontent.com.';
+    if (secret.isEmpty) return 'The client secret is missing.';
+    if (secret.contains('.apps.googleusercontent.com')) return 'The second box needs the client secret, not the client ID.';
+    return null;
+  }
+
+  static Future<String?> check(CloudKind k) async => problem(k, await get('${k.name}.id'), k == CloudKind.gdrive ? await get('gdrive.secret') : '');
+
   static Future<bool> ready(CloudKind k) async => (await get('${k.name}.id')).isNotEmpty && (k != CloudKind.gdrive || (await get('gdrive.secret')).isNotEmpty);
 }
 

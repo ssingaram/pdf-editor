@@ -97,7 +97,13 @@ class PdfFontExtractor {
   /// Make collected fonts usable for text on screen.
   static Future<Map<String, DocFont>> load(List<(String, String, Uint8List, Set<int>)> fonts) async {
     final out = <String, DocFont>{};
-    for (final (key, name, bytes, chars) in fonts) {
+    // a file can hold many subsets of one font: keep the one with the most characters
+    final best = <String, (String, String, Uint8List, Set<int>)>{};
+    for (final f in fonts) {
+      final b = best[f.$1];
+      if (b == null || f.$4.length > b.$4.length) best[f.$1] = f;
+    }
+    for (final (key, name, bytes, chars) in best.values) {
       final df = DocFont(name, bytes, chars);
       try {
         df.family = 'docfont${_familySeq++}';
@@ -244,7 +250,8 @@ class PdfFontExtractor {
   static Map<int, int> _toUnicode(Uint8List? cmap) {
     final m = <int, int>{};
     if (cmap == null) return m;
-    final s = latin1.decode(cmap, allowInvalid: true);
+    // some files put blanks inside the brackets: < 0042>
+    final s = latin1.decode(cmap, allowInvalid: true).replaceAllMapped(RegExp(r'<([0-9A-Fa-f\s]*)>'), (m) => '<${m[1]!.replaceAll(RegExp(r'\s'), '')}>');
     int? uni(String hex) {
       if (hex.length < 4) return hex.isEmpty ? null : int.parse(hex, radix: 16);
       final units = [for (var i = 0; i + 4 <= hex.length; i += 4) int.parse(hex.substring(i, i + 4), radix: 16)];
@@ -1368,8 +1375,38 @@ class PdfRedactor {
       return fontCache.putIfAbsent(key, () => _fontW(res(ref), res));
     }
 
+    // form objects (nested content) each page can draw, to know which are used once
+    Map<int, int>? formPages;
+    int pagesUsing(int form) {
+      final counts = formPages;
+      if (counts != null) return counts[form] ?? 0;
+      final m = formPages = <int, int>{};
+      for (final (_, _, r, _) in pages) {
+        final seen = <int>{};
+        void visit(dynamic resources, int depth) {
+          final rs = res(resources);
+          final xo = rs is Map ? res(rs['XObject']) : null;
+          if (xo is! Map || depth > 12) return;
+          for (final v in xo.values) {
+            if (v is! _Rf || seen.contains(v.n)) continue;
+            final sd = res(v);
+            if (sd is! Map || sd['Subtype'] is! _Nm || (sd['Subtype'] as _Nm).n != 'Form') continue;
+            seen.add(v.n);
+            visit(sd['Resources'], depth + 1);
+          }
+        }
+
+        visit(r, 0);
+        for (final n in seen) {
+          m[n] = (m[n] ?? 0) + 1;
+        }
+      }
+      return m[form] ?? 0;
+    }
+
     final updates = <int, String>{}; // object number -> new object body
     final newStreams = <int, Uint8List>{};
+    final newForms = <int, String>{}; // rewritten in place: the rest of their dictionary
     var next = math.max(
         [...o.dicts.keys, ...o.streamDicts.keys].fold<int>(0, math.max) + 1,
         RegExp(r'/Size\s+(\d+)').allMatches(text).map((m) => int.parse(m.group(1)!)).fold<int>(0, math.max));
@@ -1404,9 +1441,10 @@ class PdfRedactor {
       final content = buf.toString();
       // page rectangles -> user space
       final user = [for (final r in e.value) Rect.fromLTRB(r.left + left, top - r.bottom, r.right + left, top - r.top)];
+      String? rewrite(String content, dynamic resources, List<double> base, int depth) {
       final rs = res(resources);
       final xo = rs is Map ? res(rs['XObject']) : null;
-      final out = _rewrite(content, user, (name) => fontOf(resources, name), (name) {
+      return _rewrite(content, user, (name) => fontOf(resources, name), (name) {
         final ref = xo is Map ? xo[name] : null;
         final sd = res(ref);
         if (sd is! Map) return null;
@@ -1426,7 +1464,31 @@ class PdfRedactor {
           return r;
         }
         return null;
+      }, base: base, form: (name, ctm) {
+        // text inside a nested form: rewrite the form itself, if only this page draws it
+        final ref = xo is Map ? xo[name] : null;
+        final sd = res(ref);
+        if (ref is! _Rf || sd is! Map || depth > 12 || sd['Subtype'] is! _Nm || (sd['Subtype'] as _Nm).n != 'Form') return;
+        if (newStreams.containsKey(ref.n) || pagesUsing(ref.n) != 1) return;
+        if (RegExp('/${RegExp.escape(name)}\\s+Do\\b').allMatches(content).length != 1) return;
+        final body = PdfFontExtractor._stream(o, ref.n), dict = o.streamDicts[ref.n];
+        if (body == null || dict == null) return;
+        final m = res(sd['Matrix']);
+        final mm = m is List && m.length == 6 ? [for (final v in m) (res(v) as num).toDouble()] : <double>[1, 0, 0, 1, 0, 0];
+        final out = rewrite(latin1.decode(body, allowInvalid: true), sd['Resources'] ?? resources, _mul(mm, ctm), depth + 1);
+        if (out == null) return;
+        newStreams[ref.n] = Uint8List.fromList(ZLibCodec().encode(latin1.encode(out)));
+        final from = dict.indexOf('<<'), to = dict.lastIndexOf('>>');
+        newForms[ref.n] = dict
+            .substring(from + 2, to)
+            .replaceAll(RegExp(r'/Length\s+\d+(\s+\d+\s+R)?'), '')
+            .replaceAll(RegExp(r'/Filter\s*(\[[^\]]*\]|/\w+|\d+\s+\d+\s+R)'), '')
+            .replaceAll(RegExp(r'/DecodeParms\s*(\[[^\]]*\]|<<[^>]*>>|\d+\s+\d+\s+R)'), '')
+            .trim();
       });
+      }
+
+      final out = rewrite(content, resources, const [1, 0, 0, 1, 0, 0], 0);
       if (out == null) continue;
       final sNum = next++;
       newStreams[sNum] = Uint8List.fromList(ZLibCodec().encode(latin1.encode(out)));
@@ -1434,7 +1496,7 @@ class PdfRedactor {
       if (pageBody == null) continue;
       updates[pnum] = pageBody.replaceFirst(RegExp(r'/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])'), '/Contents $sNum 0 R');
     }
-    if (updates.isEmpty) return pdf;
+    if (updates.isEmpty && newForms.isEmpty) return pdf;
 
     // incremental update
     final bb = BytesBuilder(copy: false)..add(pdf);
@@ -1448,7 +1510,7 @@ class PdfRedactor {
     final offsets = <int, int>{};
     newStreams.forEach((n, data) {
       offsets[n] = pos;
-      w(latin1.encode('$n 0 obj\n<< /Length ${data.length} /Filter /FlateDecode >>\nstream\n'));
+      w(latin1.encode('$n 0 obj\n<< ${newForms[n] ?? ''} /Length ${data.length} /Filter /FlateDecode >>\nstream\n'));
       w(data);
       w(latin1.encode('\nendstream\nendobj\n'));
     });
@@ -1552,10 +1614,11 @@ class PdfRedactor {
 
   /// The content with glyphs and pictures inside [rects] (user space) removed;
   /// null if nothing was removed.
-  static String? _rewrite(String content, List<Rect> rects, _FontW Function(String) fontOf, Rect? Function(String) xobject) {
+  static String? _rewrite(String content, List<Rect> rects, _FontW Function(String) fontOf, Rect? Function(String) xobject,
+      {List<double> base = const [1, 0, 0, 1, 0, 0], void Function(String name, List<double> ctm)? form}) {
     final p = _Cx(content);
     final edits = <(int, int, String)>[];
-    var ctm = <double>[1, 0, 0, 1, 0, 0];
+    var ctm = [...base];
     var tm = <double>[1, 0, 0, 1, 0, 0], tlm = <double>[1, 0, 0, 1, 0, 0];
     var tc = 0.0, tw = 0.0, th = 1.0, tl = 0.0, fs = 0.0, rise = 0.0;
     _FontW? font;
@@ -1765,6 +1828,8 @@ class PdfRedactor {
             if (r != null && covered(mapRect(r, ctm)) > .9) {
               removed = true;
               edits.add((opStart, opEnd, ''));
+            } else if (r != null && covered(mapRect(r, ctm)) > 0) {
+              form?.call(nm.n, ctm);
             }
           }
         case 'BI':

@@ -157,6 +157,14 @@ TextStyle annotTextStyle(Annot a, double zoom, EditorState s) {
   );
 }
 
+/// Distance from the top of a text item to the baseline of its first line.
+double textBaseline(Annot a, EditorState s) {
+  final tp = TextPainter(text: TextSpan(text: a.text.isEmpty ? ' ' : a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
+  final b = tp.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  tp.dispose();
+  return b;
+}
+
 Size textSize(Annot a, EditorState s) {
   final tp = TextPainter(text: TextSpan(text: a.text.isEmpty ? ' ' : a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
   return tp.size;

@@ -1240,6 +1240,8 @@ class _HomeState extends State<Home> {
       t.lsDoc = df.covers(text) ? fit((sz) => df.pdfFont(sz)?.measureString(text).width ?? 0) : 0;
       t.size = (size * 100).floor() / 100;
     }
+    // on the original's baseline (extracted lines reach a quarter of the size below it)
+    if (!l.ocr && h > 0 && (h / l.size - 1).abs() < .12) t.a = Offset(t.a.dx, l.bounds.bottom - h * .25 - textBaseline(t, s));
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
     if (patch != null) {
       // not a box: the page's own background, so the edited text sits on it transparently
