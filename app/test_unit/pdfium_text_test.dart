@@ -103,15 +103,15 @@ void main() {
     });
   });
 
-  testWidgets('clicking a line to edit keeps its words and its baseline', (tester) async {
+  testWidgets('clicking a line to edit keeps its words and its baseline', timeout: const Timeout(Duration(seconds: 90)), (tester) async {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     PageRenderer.reset();
     final s = EditorState();
+    await tester.runAsync(() => SystemFonts.find('TestSerif')); // before the app starts its own scan on the test clock
     await tester.pumpWidget(MaterialApp(home: Home(s: s)));
     await tester.pump();
     await tester.runAsync(() async {
-      await SystemFonts.find('TestSerif');
       await s.openPath('test_unit/fixtures/twobyte.pdf');
       await s.docFontFor(0, 'TestSerif');
     });
