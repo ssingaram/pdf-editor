@@ -46,8 +46,21 @@ class CloudSetup {
   };
 
   static Future<String> get(String key) async {
-    final own = (await SharedPreferences.getInstance()).getString('cloud.$key') ?? '';
-    return own.isNotEmpty ? own : _builtIn[key] ?? '';
+    final sp = await SharedPreferences.getInstance();
+    return choose(key, (k) => sp.getString('cloud.$k') ?? '', _builtIn);
+  }
+
+  /// The registration typed on this device, unless it can't be right and the
+  /// app was built with one: then sign-in goes straight to the service's page.
+  static String choose(String key, String Function(String) typed, Map<String, String> builtIn) {
+    final kind = key.startsWith('gdrive') ? CloudKind.gdrive : CloudKind.onedrive;
+    String of(String Function(String) from, String part) => from('${kind.name}.$part');
+    bool good(String Function(String) from) => problem(kind, of(from, 'id'), kind == CloudKind.gdrive ? of(from, 'secret') : '') == null;
+    String ready(String k) => builtIn[k] ?? '';
+    if (good(typed)) return typed(key);
+    if (good(ready)) return ready(key);
+    final own = typed(key);
+    return own.isNotEmpty ? own : ready(key);
   }
 
   static Future<void> set(String key, String value) async => (await SharedPreferences.getInstance()).setString('cloud.$key', value.trim());

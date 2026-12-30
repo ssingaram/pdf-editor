@@ -155,4 +155,16 @@ void main() {
     expect(CloudSetup.problem(CloudKind.onedrive, '1a2b3c4d-1234-1234-1234-1a2b3c4d5e6f'), isNull);
     expect(CloudSetup.problem(CloudKind.onedrive, '123-a.apps.googleusercontent.com'), contains('Google'));
   });
+
+  test('a built-in registration replaces a wrong one typed earlier', () {
+    const good = {'gdrive.id': '123-abc.apps.googleusercontent.com', 'gdrive.secret': 'GOCSPX-built'};
+    String pick(String key, Map<String, String> typed, Map<String, String> built) => CloudSetup.choose(key, (k) => typed[k] ?? '', built);
+    const wrong = {'gdrive.id': 'pdf-editor', 'gdrive.secret': 'x'};
+    expect(pick('gdrive.id', wrong, good), good['gdrive.id']);
+    expect(pick('gdrive.secret', wrong, good), 'GOCSPX-built', reason: 'never one half of each');
+    expect(pick('gdrive.id', const {}, good), good['gdrive.id']);
+    const own = {'gdrive.id': '9-own.apps.googleusercontent.com', 'gdrive.secret': 'GOCSPX-own'};
+    expect(pick('gdrive.secret', own, good), 'GOCSPX-own');
+    expect(pick('gdrive.id', wrong, const {}), 'pdf-editor', reason: 'shown for correction');
+  });
 }
