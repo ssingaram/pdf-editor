@@ -165,6 +165,7 @@ void main() {
     final d = sf.PdfDocument(inputBytes: bytes);
     final again = buildLines(sf.PdfTextExtractor(d).extractTextLines(startPageIndex: 0, endPageIndex: 0));
     d.dispose();
+    expect({for (final l in again) l.text}, {for (final a in p.annots) if (a.type == AType.text) a.text});
     print('REOPENED ${again.map((l) => '"${l.text}" ${l.font}').toList()}');
     await close(tester);
   });

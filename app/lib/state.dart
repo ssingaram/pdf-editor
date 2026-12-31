@@ -215,6 +215,41 @@ List<Rect> _charBoxes(sf.TextWord w, String t) {
   return out;
 }
 
+/// Pieces of one line that the file draws at different times (a line that was
+/// edited and saved: the untouched words first, the changed ones later).
+List<TLine> joinPieces(List<TLine> ls) {
+  final out = [...ls];
+  for (var i = 0; i < out.length; i++) {
+    for (var again = true; again;) {
+      again = false;
+      for (var j = 0; j < out.length; j++) {
+        if (j == i) continue;
+        final p = out[i], l = out[j];
+        final gap = l.bounds.left - p.bounds.right;
+        if (p.font != l.font || p.bold != l.bold || p.italic != l.italic || p.ocr != l.ocr) continue;
+        if ((p.size - l.size).abs() > .05 || (p.bounds.bottom - l.bounds.bottom).abs() > .1 || (p.bounds.top - l.bounds.top).abs() > .1) continue;
+        if (gap < -p.size * .1 || gap > p.size) continue;
+        final space = gap > p.size * .2;
+        out[i] = TLine(
+            text: '${p.text}${space ? ' ' : ''}${l.text}',
+            bounds: p.bounds.expandToInclude(l.bounds),
+            size: p.size,
+            font: p.font,
+            bold: p.bold,
+            italic: p.italic,
+            ocr: p.ocr,
+            boxes: [...p.charBoxes, if (space) Rect.fromLTRB(p.bounds.right, p.bounds.top, l.bounds.left, p.bounds.bottom), ...l.charBoxes],
+            row: p.row);
+        out.removeAt(j);
+        if (j < i) i--;
+        again = true;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /// The extractor sometimes breaks one line into pieces (e.g. a single letter
 /// placed separately); join neighbours that clearly belong together.
 List<TLine> _mergeRuns(List<TLine> ls) {
@@ -309,7 +344,7 @@ List<TLine> buildLines(List<sf.TextLine> ex) {
     }
     flush();
   }
-  return _mergeRuns(out);
+  return joinPieces(_mergeRuns(out));
 }
 
 /// Text that sits in different boxes (table cells, framed boxes) is kept apart:

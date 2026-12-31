@@ -268,5 +268,5 @@ List<TLine> _build(List<_Ch?> chars) {
     prev = c;
   }
   flush();
-  return out;
+  return joinPieces(out);
 }
