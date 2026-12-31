@@ -73,6 +73,23 @@ class DocFont {
     return m.toList();
   }
 
+  /// Distance from the top of a line to the baseline, as the PDF writer places this font.
+  double pdfBaseline(double size) => _ascent * size;
+  late final double _ascent = () {
+    try {
+      final b = ByteData.sublistView(bytes);
+      var hhea = 0, head = 0;
+      for (var i = 0; i < b.getUint16(4); i++) {
+        final rec = 12 + 16 * i, tag = String.fromCharCodes(bytes.sublist(rec, rec + 4));
+        if (tag == 'hhea') hhea = b.getUint32(rec + 8);
+        if (tag == 'head') head = b.getUint32(rec + 8);
+      }
+      return (b.getInt16(hhea + 4) + b.getInt16(hhea + 8)) / b.getUint16(head + 18);
+    } catch (_) {
+      return .9;
+    }
+  }();
+
   final Map<double, sf.PdfFont> _pdf = {};
   sf.PdfFont? pdfFont(double size) {
     if (!usable) return null;

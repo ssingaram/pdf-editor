@@ -15,6 +15,7 @@ import 'book.dart';
 import 'book_pdf.dart';
 import 'cloud_accounts.dart';
 import 'doc_worker.dart';
+import 'edit_text.dart';
 import 'files.dart';
 import 'fonts.dart';
 import 'image_edit.dart';
@@ -35,7 +36,7 @@ class Annot {
       this.color = const Color(0xFFD6342C), this.width = 2, this.text = '', this.size = 14, this.bold = false,
       this.italic = false, this.font = 'sans', this.imageKey, this.w = 0, this.h = 0,
       this.fam = 'sans', this.docFont, this.lsDoc = 0, this.wsDoc = 0, this.lsStd = 0, this.fallback = false, this.link,
-      this.origKey, this.ip, this.opacity = 1, this.angle = 0, this.bg})
+      this.origKey, this.ip, this.opacity = 1, this.angle = 0, this.bg, this.orig})
       : pts = pts ?? <Offset>[];
   final int id;
   final AType type;
@@ -64,11 +65,13 @@ class Annot {
   double angle; // free rotation of images, radians, around the centre
   /// Text: background behind the text box (null = none, transparent).
   Color? bg;
+  /// Edited text: how the line was set in the PDF.
+  LineOrigin? orig;
 
   Annot copy() => Annot(id: id, type: type, a: a, b: b, pts: List.of(pts), color: color, width: width, text: text,
       size: size, bold: bold, italic: italic, font: font, imageKey: imageKey, w: w, h: h,
       fam: fam, docFont: docFont, lsDoc: lsDoc, wsDoc: wsDoc, lsStd: lsStd, fallback: fallback, link: link,
-      origKey: origKey, ip: ip?.copy(), opacity: opacity, angle: angle, bg: bg);
+      origKey: origKey, ip: ip?.copy(), opacity: opacity, angle: angle, bg: bg, orig: orig);
 
   Rect get rect => Rect.fromPoints(a, b);
 
@@ -91,7 +94,17 @@ class PageItem {
   List<Annot> annots;
   final Size? blank; // size in points for blank pages
 
-  PageItem copy({int? newId, int Function()? nextAnnotId}) => PageItem(
+  PageItem copy({int? newId, int Function()? nextAnnotId}) {
+    final p = _copy(newId, nextAnnotId);
+    // an edited line and its cover stay together
+    for (final (i, a) in annots.indexed) {
+      final at = a.link == null ? -1 : annots.indexWhere((x) => x.id == a.link);
+      p.annots[i].link = at < 0 ? a.link : p.annots[at].id;
+    }
+    return p;
+  }
+
+  PageItem _copy(int? newId, int Function()? nextAnnotId) => PageItem(
       id: newId ?? id,
       src: src,
       index: index,
@@ -122,6 +135,7 @@ extension on Annot {
     lsStd = o.lsStd;
     fallback = o.fallback;
     bg = o.bg;
+    orig = o.orig;
     origKey = o.origKey;
     ip = o.ip?.copy();
     opacity = o.opacity;
@@ -680,11 +694,13 @@ class EditorState extends ChangeNotifier {
   /// The font to use for text written in a PDF font: the same font installed on
   /// this device when there is one (it has every character), otherwise the font
   /// embedded in the PDF (which may lack characters that weren't used).
-  Future<DocFont?> bestFontFor(int src, String fontName, {bool bold = false, bool italic = false}) async {
+  /// With [text]: the PDF's own copy comes first when it has all of its characters.
+  Future<DocFont?> bestFontFor(int src, String fontName, {bool bold = false, bool italic = false, String? text}) async {
     DocFont? emb;
     try {
       emb = await docFontFor(src, fontName, bold: bold, italic: italic);
     } catch (_) {}
+    if (emb != null && text != null && emb.isBold == bold && emb.usable && emb.family != null && emb.covers(text) && emb.pdfFont(10) != null) return emb;
     final base = fontName.replaceFirst(RegExp(r'^[A-Z]{6}\+'), '');
     final hasB = RegExp(r'bold|black|heavy|semibold|demi', caseSensitive: false).hasMatch(base);
     final hasI = RegExp(r'italic|oblique', caseSensitive: false).hasMatch(base);

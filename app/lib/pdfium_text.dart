@@ -82,13 +82,14 @@ pf.PDFium? _lib;
 
 /// One character as PDFium reports it, in page points (top-left origin).
 class _Ch {
-  _Ch(this.text, this.box, this.along, this.across, this.size, this.font, this.flags, this.dir);
+  _Ch(this.text, this.box, this.along, this.across, this.size, this.font, this.flags, this.dir, this.hs);
   final String text;
   Rect box;
   final double along, across, size; // position along and across its direction of writing
   final String font;
   final int flags;
   final Offset dir;
+  final double hs; // horizontal stretch
 }
 
 /// The page's lines, split into runs of one font, size and style.
@@ -104,6 +105,55 @@ Future<List<TLine>> pdfiumLines(px.PdfDocument doc, int index) => doc.useNativeD
         f.FPDF_ClosePage(page);
       }
     });
+
+/// Exactly how a line is set: left edge and width of every character, baseline,
+/// size and horizontal stretch (page points).
+class ExactLine {
+  ExactLine(this.x, this.w, this.base, this.size, this.hs);
+  final List<double> x, w;
+  final double base, size, hs;
+}
+
+/// The settings of [l] as stored in the page, or null if its characters can't be told apart there.
+Future<ExactLine?> exactLine(px.PdfDocument doc, int index, TLine l) async {
+  final chars = await doc.useNativeDocumentHandle((h) {
+    final f = _lib ??= pf.getPdfium(modulePath: px.Pdfrx.pdfiumModulePath);
+    final page = f.FPDF_LoadPage(pf.FPDF_DOCUMENT.fromAddress(h), index);
+    if (page == nullptr) return <_Ch?>[];
+    final tp = f.FPDFText_LoadPage(page);
+    try {
+      return tp == nullptr ? <_Ch?>[] : _chars(f, page, tp);
+    } finally {
+      if (tp != nullptr) f.FPDFText_ClosePage(tp);
+      f.FPDF_ClosePage(page);
+    }
+  });
+  final r = l.bounds;
+  final on = [
+    for (final c in chars)
+      if (c != null && c.dir.dx > .999 && c.across > r.top && c.across < r.bottom + 1 && c.box.center.dx > r.left - 1 && c.box.center.dx < r.right + 1) c
+  ]..sort((a, b) => a.box.left.compareTo(b.box.left));
+  if (on.isEmpty) return null;
+  final first = on.first;
+  if (on.any((c) => (c.across - first.across).abs() > .1 || (c.size - first.size).abs() > .1 || (c.hs - first.hs).abs() > .01)) return null;
+  final x = <double>[], w = <double>[];
+  var i = 0;
+  for (var k = 0; k < l.text.length; k++) {
+    final ch = l.text[k];
+    if (ch.trim().isEmpty) {
+      if (x.isEmpty || i >= on.length) return null;
+      final left = x.last + w.last;
+      x.add(left);
+      w.add(math.max(0, on[i].box.left - left));
+      continue;
+    }
+    if (i >= on.length || _plain(on[i].text) != _plain(ch)) return null;
+    x.add(on[i].box.left);
+    w.add(on[i].box.width);
+    i++;
+  }
+  return i == on.length ? ExactLine(x, w, first.across, first.size, first.hs) : null;
+}
 
 /// Null: a space or line end.
 List<_Ch?> _chars(pf.PDFium f, pf.FPDF_PAGE page, pf.FPDF_TEXTPAGE tp) => using((mem) {
@@ -132,7 +182,7 @@ List<_Ch?> _chars(pf.PDFium f, pf.FPDF_PAGE page, pf.FPDF_TEXTPAGE tp) => using(
         final got = f.FPDFText_GetFontInfo(tp, i, name.cast(), 256, flags);
         final font = got > 1 && got <= 256 ? utf8.decode(name.asTypedList(got - 1), allowMalformed: true).replaceFirst(RegExp(r'^[A-Z]{6}\+'), '') : '';
         final ox = x.value - left, oy = top - y.value;
-        out.add(_Ch(String.fromCharCode(c), box, ox * dir.dx + oy * dir.dy, oy * dir.dx - ox * dir.dy, size, font, got > 1 ? flags.value : 0, dir));
+        out.add(_Ch(String.fromCharCode(c), box, ox * dir.dx + oy * dir.dy, oy * dir.dx - ox * dir.dy, size, font, got > 1 ? flags.value : 0, dir, len / math.sqrt(m.ref.c * m.ref.c + m.ref.d * m.ref.d)));
       }
       // a ligature is reported as its letters, all with the same box: share it out
       for (var i = 0; i < out.length;) {

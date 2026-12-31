@@ -20,6 +20,7 @@ import 'cloud.dart';
 import 'cloud_accounts.dart';
 import 'cloud_ui.dart';
 import 'convert.dart';
+import 'edit_text.dart';
 import 'export.dart';
 import 'signatures.dart';
 import 'files.dart';
@@ -27,6 +28,7 @@ import 'fonts.dart';
 import 'image_edit.dart';
 import 'ocr.dart';
 import 'page_view.dart';
+import 'pdfium_text.dart';
 import 'state.dart';
 
 const accent = Color(0xFFD6342C);
@@ -1201,7 +1203,16 @@ class _HomeState extends State<Home> {
             ? 'serif'
             : 'sans';
     // the document's own font: installed copy if there is one, else the embedded one
-    final df = l.ocr ? null : await s.bestFontFor(p.src, l.font, bold: l.bold, italic: l.italic);
+    final df = l.ocr ? null : await s.bestFontFor(p.src, l.font, bold: l.bold, italic: l.italic, text: l.text);
+    // how the line is set in the page: read, not estimated
+    ExactLine? ex;
+    if (!l.ocr && s.intrinsicRot(p) == 0) {
+      try {
+        ex = await exactLine(s.sources[p.src].doc, p.index, l).timeout(const Duration(seconds: 5), onTimeout: () => null);
+      } catch (e) {
+        debugPrint('line settings: $e');
+      }
+    }
     var size = (l.size * 100 + 1e-6).floor() / 100; // rounded down, never up
     final text = l.text;
     final n = text.runes.length;
@@ -1242,6 +1253,29 @@ class _HomeState extends State<Home> {
     }
     // on the original's baseline (extracted lines reach a quarter of the size below it)
     if (!l.ocr && h > 0 && (h / l.size - 1).abs() < .12) t.a = Offset(t.a.dx, l.bounds.bottom - h * .25 - textBaseline(t, s));
+    if (ex != null) {
+      // the stored size, spacing and baseline; nothing is resized to fit
+      t
+        ..size = math.min(l.size, (ex.size * 100 + .05).floor() / 100)
+        ..lsStd = 0
+        ..lsDoc = 0;
+      final base = textBaseline(t, s), x0 = ex.x.first;
+      final sp = spacingOf(t, s, text, ex.x, ex.w, ex.hs);
+      t.a = Offset(x0, ex.base - base);
+      t.orig = LineOrigin(
+          text: text,
+          x: [for (final v in ex.x) v - x0, ex.x.last + ex.w.last - x0],
+          base: base,
+          at: t.a,
+          size: t.size,
+          font: fontKeyOf(t, s),
+          bold: t.bold,
+          italic: t.italic,
+          color: t.color,
+          hs: sp.hs,
+          ls: sp.ls,
+          ws: sp.ws);
+    }
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
     if (patch != null) {
       // not a box: the page's own background, so the edited text sits on it transparently
@@ -1321,8 +1355,10 @@ class _HomeState extends State<Home> {
     if (miss.isEmpty || p.src < 0) return;
     final sys = await s.bestFontFor(p.src, df.name, bold: a.bold, italic: a.italic);
     if (sys != null && !identical(sys, df) && sys.missing(a.text).length < miss.length) {
+      final same = a.orig != null && fontKeyOf(a, s) == a.orig!.font;
       a.docFont = '${p.src}|${_fontKey(p.src, sys)}';
       a.lsDoc = 0;
+      if (same) a.orig = a.orig!.withFont(fontKeyOf(a, s)); // the same font, still set like the original
       a.fallback = false;
       s.touch();
       return;

@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart' as px;
 
 import 'image_edit.dart';
+import 'edit_text.dart';
 import 'state.dart';
 
 class _RenderJob {
@@ -165,9 +166,18 @@ double textBaseline(Annot a, EditorState s) {
   return b;
 }
 
+/// The baselines of a text item's lines, from its top.
+List<double> lineBaselines(Annot a, EditorState s) {
+  final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
+  final r = [for (final m in tp.computeLineMetrics()) m.baseline];
+  tp.dispose();
+  return r.isEmpty ? [0] : r;
+}
+
 Size textSize(Annot a, EditorState s) {
+  final line = layoutLine(a, s);
   final tp = TextPainter(text: TextSpan(text: a.text.isEmpty ? ' ' : a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
-  return tp.size;
+  return line == null ? tp.size : Size(line.width, tp.height);
 }
 
 /// Point p (unrotated page points) expressed in the upright frame of a text/image anchored at a.
@@ -319,6 +329,10 @@ class OverlayPainter extends CustomPainter {
             ..blendMode = BlendMode.multiply);
           bounds = a.rect;
         case AType.whiteout:
+          final cover = coverOf(p, a, s);
+          if (cover == null) break;
+          canvas.save();
+          canvas.clipRect(cover, doAntiAlias: false);
           final patch = a.imageKey == null ? null : s.images[a.imageKey]?.image;
           if (patch != null) {
             // the page's own background, rebuilt where the original text was
@@ -326,6 +340,7 @@ class OverlayPainter extends CustomPainter {
           } else {
             canvas.drawRect(a.rect, Paint()..color = a.color);
           }
+          canvas.restore();
           bounds = a.rect;
         case AType.line:
           canvas.drawLine(a.a, a.b, paint);
@@ -345,9 +360,17 @@ class OverlayPainter extends CustomPainter {
           canvas.translate(a.a.dx, a.a.dy);
           if (turns != 0) canvas.rotate(-turns * math.pi / 2);
           final tp = TextPainter(text: TextSpan(text: a.text, style: annotTextStyle(a, 1, s)), textDirection: TextDirection.ltr)..layout();
-          if (a.bg != null) canvas.drawRect(textBgRect(tp.size, a.size), Paint()..color = a.bg!);
-          tp.paint(canvas, Offset.zero);
-          if (selIds.contains(a.id) || a.id == selId) _selBox(canvas, Offset.zero & tp.size, tint: false);
+          final line = layoutLine(a, s);
+          final box = line == null ? tp.size : Size(line.width, tp.height);
+          if (a.bg != null) canvas.drawRect(textBgRect(box, a.size), Paint()..color = a.bg!);
+          if (line == null) {
+            tp.paint(canvas, Offset.zero);
+          } else if (staysInPage(a, p, s)) {
+            paintGlyphs(canvas, a, s, line, line.from, line.to); // the rest is still in the page
+          } else {
+            paintGlyphs(canvas, a, s, line, 0, a.text.length);
+          }
+          if (selIds.contains(a.id) || a.id == selId) _selBox(canvas, Offset.zero & box, tint: false);
           canvas.restore();
         case AType.image:
           _paintImage(canvas, a, turns);
@@ -1356,11 +1379,12 @@ class _PageWidgetState extends State<PageWidget> {
         angle: -turns * math.pi / 2,
         alignment: Alignment.topLeft,
         child: Transform.translate(
-          offset: const Offset(-InlineText.margin, -InlineText.topMargin),
+          offset: Offset(-InlineText.margin - .8, -InlineText.topMargin - .8 + baselineShift(a, s) * zoom), // .8: the frame
           child: InlineText(
             key: ValueKey('inline$id'),
             annot: a,
             style: annotTextStyle(a, zoom, s),
+            span: (text, st) => typingSpan(ed, s, text, zoom, st),
             selectAll: s.selAll,
             onDone: widget.onEndEdit,
             onMove: (d) => setState(() => ed.a += _rot(d, -turns * math.pi / 2) / zoom),
@@ -1532,21 +1556,30 @@ class _PageWidgetState extends State<PageWidget> {
 
 /// A borderless, auto-sizing text field drawn exactly where the text sits on the page.
 class InlineText extends StatefulWidget {
-  const InlineText({super.key, required this.annot, required this.style, required this.selectAll, required this.onDone, this.onMove, this.onMoveEnd});
+  const InlineText({super.key, required this.annot, required this.style, required this.span, required this.selectAll, required this.onDone, this.onMove, this.onMoveEnd});
   /// Space around the text field that can be grabbed to move the text.
   static const margin = 3.0, topMargin = 3.0;
   final void Function(Offset delta)? onMove;
   final VoidCallback? onMoveEnd;
   final Annot annot;
   final TextStyle style;
+  final TextSpan Function(String text, TextStyle style) span;
   final bool selectAll;
   final Future<void> Function() onDone;
   @override
   State<InlineText> createState() => _InlineTextState();
 }
 
+/// Shows the text being typed with the original line's spacing.
+class _LineController extends TextEditingController {
+  _LineController(String text, this.span) : super(text: text);
+  final TextSpan Function(String text, TextStyle style) span;
+  @override
+  TextSpan buildTextSpan({required BuildContext context, TextStyle? style, required bool withComposing}) => span(text, style ?? const TextStyle()); // falls back to plain until the item has the new text
+}
+
 class _InlineTextState extends State<InlineText> {
-  late final TextEditingController c = TextEditingController(text: widget.annot.text);
+  late final TextEditingController c = _LineController(widget.annot.text, (t, st) => widget.span(t, st));
   final FocusNode f = FocusNode();
 
   @override
@@ -1567,7 +1600,7 @@ class _InlineTextState extends State<InlineText> {
 
   @override
   Widget build(BuildContext context) {
-    final tp = TextPainter(text: TextSpan(text: c.text.isEmpty ? 'W' : '${c.text} ', style: widget.style), textDirection: TextDirection.ltr)..layout();
+    final tp = TextPainter(text: c.text.isEmpty ? TextSpan(text: 'W', style: widget.style) : TextSpan(children: [widget.span(c.text, widget.style), TextSpan(text: ' ', style: widget.style)]), textDirection: TextDirection.ltr)..layout();
     return Focus(
       onKeyEvent: (node, e) {
         if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) {

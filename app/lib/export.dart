@@ -6,9 +6,14 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:image/image.dart' as img;
 import 'package:pdfrx/pdfrx.dart' as px;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+// the text stretch setting has no public name
+// ignore: implementation_imports
+import 'package:syncfusion_flutter_pdf/src/pdf/implementation/graphics/fonts/pdf_string_format.dart' show PdfStringFormatHelper;
 
+import 'edit_text.dart';
 import 'fonts.dart';
 import 'ocr.dart';
+import 'page_view.dart' show lineBaselines, textBgRect, textSize;
 import 'state.dart';
 
 sf.PdfColor _c(Color c) => sf.PdfColor((c.r * 255).round(), (c.g * 255).round(), (c.b * 255).round());
@@ -26,6 +31,17 @@ sf.PdfFont pdfFont(Annot a) {
   if (styles.isEmpty) return sf.PdfStandardFont(fam, a.size);
   if (styles.length == 1) return sf.PdfStandardFont(fam, a.size, style: styles.first);
   return sf.PdfStandardFont(fam, a.size, multiStyle: styles);
+}
+
+/// Distance from the top of a line to the baseline, as the PDF writer places the standard fonts.
+double stdBaseline(Annot a) {
+  final f = a.font == 'doc' ? a.fam : a.font;
+  final v = f == 'serif'
+      ? (a.bold ? (a.italic ? 921 : 935) : (a.italic ? 883 : 898))
+      : f == 'mono'
+          ? (a.bold ? 801 : 805)
+          : (a.bold ? 962 : 931);
+  return v / 1000 * a.size;
 }
 
 /// Fill (and optionally flatten) form fields of one source with the edited values.
@@ -92,11 +108,16 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
       case AType.rect:
         g.drawRectangle(pen: sf.PdfPen(_c(a.color), width: a.width), bounds: a.rect);
       case AType.whiteout:
+        final cover = coverOf(p, a, s); // of an edited line only the changed part
+        if (cover == null) break;
         final patch = a.imageKey == null ? null : s.images[a.imageKey];
         if (patch != null) {
+          g.save();
+          g.setClip(bounds: cover);
           g.drawImage(sf.PdfBitmap(patch.bytes), a.rect);
+          g.restore();
         } else {
-          g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.color)), bounds: a.rect);
+          g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.color)), bounds: cover);
         }
       case AType.highlight:
         g.save();
@@ -121,26 +142,45 @@ void _draw(sf.PdfPage page, PageItem p, int turns, EditorState s) {
         g.save();
         g.translateTransform(a.a.dx, a.a.dy);
         if (turns != 0) g.rotateTransform(-90.0 * turns);
+        final line = layoutLine(a, s);
         if (a.bg != null) {
-          final m = (doc ?? pdfFont(a)).measureString(a.text, format: fmt);
-          g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.bg!)), bounds: Rect.fromLTWH(-a.size * .15, -a.size * .05, m.width + a.size * .3, m.height + a.size * .1));
+          final sz = textSize(a, s);
+          g.drawRectangle(brush: sf.PdfSolidBrush(_c(a.bg!)), bounds: textBgRect(sz, a.size));
         }
         // bold asked for but the font has no bold face: draw the outline too
         final fakeBold = doc != null && docF != null && a.bold && !docF.isBold ? sf.PdfPen(_c(a.color), width: a.size * .035) : null;
-        if (doc != null && docF != null && !docF.coversAll(a.text)) {
-          // characters the document font lacks are written in the closest standard font
-          final alt = pdfFont(a.copy()..font = a.fam);
-          final altFmt = sf.PdfStringFormat(characterSpacing: a.lsDoc, wordSpacing: a.wsDoc, measureTrailingSpaces: true);
-          final brush = sf.PdfSolidBrush(_c(a.color));
-          var x = 0.0;
-          for (final (t, own) in docF.segments(a.text)) {
-            final f = own ? doc : alt;
-            final ff = own ? fmt : altFmt;
-            g.drawString(t, f, brush: brush, pen: own ? fakeBold : null, bounds: Rect.fromLTWH(x, own ? 0 : (doc.height - f.height) * .8, 0, 0), format: ff);
-            x += f.measureString(t, format: ff).width;
+        final brush = sf.PdfSolidBrush(_c(a.color));
+        final std = pdfFont(a.copy()..font = a.font == 'doc' ? a.fam : a.font);
+        // both fonts on the same baseline as on the screen
+        void put(String t, bool own, double x, double base, sf.PdfStringFormat f) {
+          final useDoc = own && doc != null && docF != null;
+          final top = base - (useDoc ? docF.pdfBaseline(a.size) : stdBaseline(a));
+          g.drawString(t, useDoc ? doc : std, brush: brush, pen: useDoc ? fakeBold : null, bounds: Rect.fromLTWH(x, top, 0, 0), format: f);
+        }
+
+        if (line != null) {
+          final keep = staysInPage(a, p, s);
+          final f = sf.PdfStringFormat(characterSpacing: line.o.ls / line.o.hs, measureTrailingSpaces: true);
+          PdfStringFormatHelper.getHelper(f).scalingFactor = line.o.hs * 100;
+          for (final r in line.runs(a, s, keep ? line.from : 0, keep ? line.to : a.text.length)) {
+            put(r.text, r.own, r.x, line.o.base, f);
           }
         } else {
-          g.drawString(a.text, doc ?? pdfFont(a), brush: sf.PdfSolidBrush(_c(a.color)), pen: fakeBold, bounds: const Rect.fromLTWH(0, 0, 0, 0), format: fmt);
+          final rows = a.text.split('\n'), bases = lineBaselines(a, s);
+          for (final (i, row) in rows.indexed) {
+            if (row.isEmpty) continue;
+            final base = bases[math.min(i, bases.length - 1)];
+            if (doc != null && docF != null && !docF.coversAll(row)) {
+              // characters the document font lacks are written in the closest standard font
+              var x = 0.0;
+              for (final (t, own) in docF.segments(row)) {
+                put(t, own, x, base, fmt);
+                x += (own ? doc : std).measureString(t, format: fmt).width;
+              }
+            } else {
+              put(row, doc != null, 0, base, fmt);
+            }
+          }
         }
         g.restore();
       case AType.image:
@@ -172,7 +212,9 @@ Uint8List _redacted(EditorState s, int si, List<PageItem> list) {
   for (final p in list) {
     if (p.src != si) continue;
     for (final a in p.annots) {
-      if (a.type == AType.whiteout) (rects[p.index] ??= []).add(a.rect);
+      if (a.type != AType.whiteout) continue;
+      final r = coverOf(p, a, s);
+      if (r != null) (rects[p.index] ??= []).add(r);
     }
   }
   if (rects.isEmpty) return s.sources[si].bytes;
