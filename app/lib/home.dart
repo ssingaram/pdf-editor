@@ -1262,9 +1262,14 @@ class _HomeState extends State<Home> {
       final base = textBaseline(t, s), x0 = ex.x.first;
       final sp = spacingOf(t, s, text, ex.x, ex.hs);
       t.a = Offset(x0, ex.base - base);
+      // a space starts where its word ends, letter spacing included
+      final at = [...ex.x];
+      for (var i = 1; i < text.length - 1; i++) {
+        if (text[i].trim().isEmpty) at[i] = math.min(at[i + 1], at[i - 1] + advanceOf(t, s, text[i - 1]) * sp.hs + sp.ls);
+      }
       t.orig = LineOrigin(
           text: text,
-          x: [for (final v in ex.x) v - x0, ex.x.last + ex.w.last - x0],
+          x: [for (final v in at) v - x0, at.last + advanceOf(t, s, text[text.length - 1]) * sp.hs - x0],
           base: base,
           at: t.a,
           size: t.size,
@@ -1276,7 +1281,8 @@ class _HomeState extends State<Home> {
           ls: sp.ls,
           ws: sp.ws);
     }
-    // stretched text is reported too small: cover its real height
+    // stretched text is reported too small: cover its real height (the background sampled around it holds ink)
+    if (ex != null && ex.size > l.size * 1.03) patch = null;
     final covers = ex == null || patch != null ? l.bounds : l.bounds.expandToInclude(Rect.fromLTRB(l.bounds.left, ex.base - ex.size * .75, l.bounds.right, ex.base + ex.size * .25));
     final wo = Annot(id: s.nextId(), type: AType.whiteout, a: covers.topLeft - const Offset(1, 1), b: covers.bottomRight + const Offset(1, 1), color: bg);
     if (patch != null) {

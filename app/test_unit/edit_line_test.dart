@@ -137,6 +137,7 @@ void main() {
       final c = coverOf(p, p.annots.firstWhere((w) => w.id == a.link), s)!;
       print('EDIT "${a.text}" redrawn="${a.text.substring(g.from, g.to)}" cover=$c');
       expect(c.left, greaterThan(l.bounds.left + 5), reason: 'the words before stay');
+      expect(c.height, closeTo(13, .1), reason: 'covers the full height of the letters');
     }
     // same width: the words after it stay too
     final last = p.annots.lastWhere((a) => a.type == AType.text);
