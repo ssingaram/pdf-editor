@@ -82,9 +82,10 @@ pf.PDFium? _lib;
 
 /// One character as PDFium reports it, in page points (top-left origin).
 class _Ch {
-  _Ch(this.text, this.box, this.along, this.across, this.size, this.font, this.flags, this.dir, this.hs);
+  _Ch(this.text, this.box, this.x, this.along, this.across, this.size, this.font, this.flags, this.dir, this.hs);
   final String text;
-  Rect box;
+  Rect box; // may reach out to the letter's ink
+  double x; // where the letter starts
   final double along, across, size; // position along and across its direction of writing
   final String font;
   final int flags;
@@ -132,7 +133,7 @@ Future<ExactLine?> exactLine(px.PdfDocument doc, int index, TLine l) async {
   final on = [
     for (final c in chars)
       if (c != null && c.dir.dx > .999 && c.across > r.top && c.across < r.bottom + 1 && c.box.center.dx > r.left - 1 && c.box.center.dx < r.right + 1) c
-  ]..sort((a, b) => a.box.left.compareTo(b.box.left));
+  ]..sort((a, b) => a.x.compareTo(b.x));
   if (on.isEmpty) return null;
   final first = on.first;
   if (on.any((c) => (c.across - first.across).abs() > .1 || (c.size - first.size).abs() > .1 || (c.hs - first.hs).abs() > .01)) return null;
@@ -144,12 +145,12 @@ Future<ExactLine?> exactLine(px.PdfDocument doc, int index, TLine l) async {
       if (x.isEmpty || i >= on.length) return null;
       final left = x.last + w.last;
       x.add(left);
-      w.add(math.max(0, on[i].box.left - left));
+      w.add(math.max(0, on[i].x - left));
       continue;
     }
     if (i >= on.length || _plain(on[i].text) != _plain(ch)) return null;
-    x.add(on[i].box.left);
-    w.add(on[i].box.width);
+    x.add(on[i].x);
+    w.add(math.max(0, on[i].box.right - on[i].x));
     i++;
   }
   return i == on.length ? ExactLine(x, w, first.across, first.size, first.hs) : null;
@@ -182,7 +183,7 @@ List<_Ch?> _chars(pf.PDFium f, pf.FPDF_PAGE page, pf.FPDF_TEXTPAGE tp) => using(
         final got = f.FPDFText_GetFontInfo(tp, i, name.cast(), 256, flags);
         final font = got > 1 && got <= 256 ? utf8.decode(name.asTypedList(got - 1), allowMalformed: true).replaceFirst(RegExp(r'^[A-Z]{6}\+'), '') : '';
         final ox = x.value - left, oy = top - y.value;
-        out.add(_Ch(String.fromCharCode(c), box, ox * dir.dx + oy * dir.dy, oy * dir.dx - ox * dir.dy, size, font, got > 1 ? flags.value : 0, dir, len / math.sqrt(m.ref.c * m.ref.c + m.ref.d * m.ref.d)));
+        out.add(_Ch(String.fromCharCode(c), box, ox, ox * dir.dx + oy * dir.dy, oy * dir.dx - ox * dir.dy, size, font, got > 1 ? flags.value : 0, dir, len / math.sqrt(m.ref.c * m.ref.c + m.ref.d * m.ref.d)));
       }
       // a ligature is reported as its letters, all with the same box: share it out
       for (var i = 0; i < out.length;) {
@@ -194,7 +195,9 @@ List<_Ch?> _chars(pf.PDFium f, pf.FPDF_PAGE page, pf.FPDF_TEXTPAGE tp) => using(
         if (a != null && j - i > 1 && a.dir.dx > .99) {
           final b = a.box, w = b.width / (j - i);
           for (var k = i; k < j; k++) {
-            out[k]!.box = Rect.fromLTWH(b.left + (k - i) * w, b.top, w, b.height);
+            out[k]!
+              ..box = Rect.fromLTWH(b.left + (k - i) * w, b.top, w, b.height)
+              ..x = a.x + (k - i) * w;
           }
         }
         i = j;

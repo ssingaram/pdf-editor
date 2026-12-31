@@ -174,7 +174,7 @@ void main() {
     s.editingText = a.id;
     s.touch();
     await tester.pump();
-    final ed = tester.state<EditableTextState>(find.byType(EditableText).first);
+    final ed = tester.state<EditableTextState>(find.descendant(of: find.byType(InlineText), matching: find.byType(EditableText)));
     final ro = ed.renderEditable;
     double at(int i) => ro.localToGlobal(ro.getLocalRectForCaret(TextPosition(offset: i)).topLeft).dx;
     final x0 = tester.getTopLeft(find.byType(PageWidget).first).dx;

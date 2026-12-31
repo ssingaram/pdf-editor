@@ -190,33 +190,38 @@ Rect? coverOf(PageItem p, Annot wo, EditorState s) {
   return wo.rect;
 }
 
-/// What is needed to set changed letters like their neighbours.
-/// [x] and [w]: left edge and width of every character of [text] on the page.
-({double hs, double ls, double ws}) spacingOf(Annot a, EditorState s, String text, List<double> x, List<double> w, double hs) {
+/// What is needed to set changed letters like their neighbours. [x]: left edge
+/// of every character of [text] on the page; [hs]: the stretch stored there.
+({double hs, double ls, double ws}) spacingOf(Annot a, EditorState s, String text, List<double> x, double hs) {
   double median(List<double> v) {
     if (v.isEmpty) return 0;
-    v.sort();
-    return v[v.length ~/ 2];
+    final o = [...v]..sort();
+    return o[o.length ~/ 2];
   }
 
-  var real = 0.0, mine = 0.0;
-  final gaps = <double>[], spaces = <double>[];
-  for (var i = 0; i < text.length; i++) {
-    final space = text[i].trim().isEmpty;
-    if (space) {
-      if (i + 1 < text.length) spaces.add(x[i + 1] - x[i]);
-      continue;
+  bool space(int i) => text[i].trim().isEmpty;
+  final step = <double>[], own = <double>[], spaces = <double>[];
+  for (var i = 0; i + 1 < text.length; i++) {
+    if (space(i)) {
+      // from the end of the word before to the next one
+      if (i > 0 && !space(i - 1) && !space(i + 1)) spaces.add(x[i + 1] - x[i - 1] - advanceOf(a, s, text[i - 1]) * hs);
+    } else if (!space(i + 1)) {
+      step.add(x[i + 1] - x[i]);
+      own.add(advanceOf(a, s, text[i]) * hs);
     }
-    real += w[i];
-    mine += advanceOf(a, s, text[i]) * hs;
-    if (i + 1 < text.length && text[i + 1].trim().isNotEmpty) gaps.add(x[i + 1] - x[i] - w[i]);
   }
-  // another cut of the font: as wide as the original on average
-  if (real > 0 && mine > 0 && (real / mine - 1).abs() > .01) hs *= (real / mine).clamp(.8, 1.25);
-  var ls = median(gaps);
+  final extra = [for (var i = 0; i < step.length; i++) step[i] - own[i]];
+  var ls = median(extra);
+  final off = median([for (final e in extra) (e - ls).abs()]);
+  if (off > a.size * .012) {
+    // not the same letterforms (a similar font): as wide as the original on average
+    final sum = own.fold(0.0, (p, v) => p + v);
+    if (sum > 0) hs *= (step.fold(0.0, (p, v) => p + v) / sum).clamp(.8, 1.25);
+    ls = 0;
+  }
   if (ls.abs() < a.size * .008) ls = 0;
-  final ws = spaces.isEmpty ? 0.0 : median(spaces) - advanceOf(a, s, ' ') * hs - ls;
-  return (hs: (hs - 1).abs() < .005 ? 1 : hs, ls: ls, ws: ws);
+  final ws = spaces.isEmpty ? 0.0 : median(spaces) - advanceOf(a, s, ' ') * hs - ls * 2;
+  return (hs: (hs - 1).abs() < .005 ? 1 : hs, ls: ls, ws: ws.abs() < a.size * .008 ? 0 : ws);
 }
 
 /// Draw characters [from]..[to] of a laid-out line; the origin is the item's corner.

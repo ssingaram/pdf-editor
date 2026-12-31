@@ -1256,11 +1256,11 @@ class _HomeState extends State<Home> {
     if (ex != null) {
       // the stored size, spacing and baseline; nothing is resized to fit
       t
-        ..size = math.min(l.size, (ex.size * 100 + .05).floor() / 100)
+        ..size = (ex.size - l.size).abs() < .01 ? math.min(l.size, ex.size) : (ex.size * 100 + .05).floor() / 100
         ..lsStd = 0
         ..lsDoc = 0;
       final base = textBaseline(t, s), x0 = ex.x.first;
-      final sp = spacingOf(t, s, text, ex.x, ex.w, ex.hs);
+      final sp = spacingOf(t, s, text, ex.x, ex.hs);
       t.a = Offset(x0, ex.base - base);
       t.orig = LineOrigin(
           text: text,
@@ -1276,7 +1276,9 @@ class _HomeState extends State<Home> {
           ls: sp.ls,
           ws: sp.ws);
     }
-    final wo = Annot(id: s.nextId(), type: AType.whiteout, a: l.bounds.topLeft - const Offset(1, 1), b: l.bounds.bottomRight + const Offset(1, 1), color: bg);
+    // stretched text is reported too small: cover its real height
+    final covers = ex == null || patch != null ? l.bounds : l.bounds.expandToInclude(Rect.fromLTRB(l.bounds.left, ex.base - ex.size * .75, l.bounds.right, ex.base + ex.size * .25));
+    final wo = Annot(id: s.nextId(), type: AType.whiteout, a: covers.topLeft - const Offset(1, 1), b: covers.bottomRight + const Offset(1, 1), color: bg);
     if (patch != null) {
       // not a box: the page's own background, so the edited text sits on it transparently
       try {
