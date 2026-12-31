@@ -388,19 +388,23 @@ class _CreateSigState extends State<_CreateSig> with SingleTickerProviderStateMi
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-        const Text('New'),
-        SegmentedButton<String>(
-          showSelectedIcon: false,
-          segments: const [ButtonSegment(value: 'sig', label: Text('Signature')), ButtonSegment(value: 'init', label: Text('Initials'))],
-          selected: {kind},
-          onSelectionChanged: (v) => setState(() => kind = v.first),
-        ),
-      ]),
+      title: Text(kind == 'sig' ? 'New signature' : 'New initials'),
       content: SizedBox(
         width: 520,
-        height: 330,
+        height: 380,
         child: Column(children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: SegmentedButton<String>(
+                showSelectedIcon: false,
+                segments: const [ButtonSegment(value: 'sig', label: Text('Signature')), ButtonSegment(value: 'init', label: Text('Initials'))],
+                selected: {kind},
+                onSelectionChanged: (v) => setState(() => kind = v.first),
+              ),
+            ),
+          ),
           TabBar(controller: tabs, onTap: (_) => setState(() {}), tabs: const [
             Tab(icon: Icon(Icons.gesture), text: 'Draw'),
             Tab(icon: Icon(Icons.keyboard_outlined), text: 'Type'),
