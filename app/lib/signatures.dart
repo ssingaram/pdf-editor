@@ -148,51 +148,134 @@ Future<Uint8List?> textToPng(String text, String family, Color color) async {
   return _picture(r, (c) => tp.paint(c, Offset.zero));
 }
 
-/// A photo or scan of a signature: paper made transparent, trimmed to the ink.
-Uint8List? cleanSignatureImage(Uint8List bytes) {
-  var im = img.decodeImage(bytes);
+/// An imported signature: turned upright, paper made transparent (unless it
+/// should stay), trimmed to the ink. A picture that is transparent already keeps
+/// its own transparency. [strength] 0–1: how faint a mark still counts as ink.
+/// Null: nothing found, or not a picture this can read.
+Uint8List? cleanSignatureImage(Uint8List bytes, {bool removePaper = true, double strength = .5, int turns = 0}) {
+  img.Image? im;
+  try {
+    im = img.decodeImage(bytes);
+  } catch (_) {}
   if (im == null) return null;
-  if (im.width > 1600) im = img.copyResize(im, width: 1600);
-  // paper brightness: a high percentile of luminance
-  final lum = <int>[];
+  im = img.bakeOrientation(im); // phone photos are stored sideways
+  final longest = math.max(im.width, im.height);
+  if (longest > 1600) im = im.width >= im.height ? img.copyResize(im, width: 1600, interpolation: img.Interpolation.average) : img.copyResize(im, height: 1600, interpolation: img.Interpolation.average);
+  if (turns % 4 != 0) im = img.copyRotate(im, angle: 90 * (turns % 4));
+  im = im.convert(format: img.Format.uint8, numChannels: 4, alpha: im.hasAlpha ? null : 255);
+  final w = im.width, h = im.height;
+  var clear = 0;
   for (final p in im) {
-    lum.add(img.getLuminance(p).toInt());
+    if (p.a < 128) clear++;
   }
-  lum.sort();
-  final paper = lum[(lum.length * .9).floor().clamp(0, lum.length - 1)];
-  final ink = lum[(lum.length * .01).floor()];
-  final cut = ink + (paper - ink) * .75;
-  final out = img.Image(width: im.width, height: im.height, numChannels: 4);
-  int minX = im.width, minY = im.height, maxX = -1, maxY = -1;
-  for (final p in im) {
-    final l = img.getLuminance(p).toDouble();
-    final a = l >= cut ? 0 : ((cut - l) / math.max(1, cut - ink) * 255 * 1.6).clamp(0, 255).toInt();
-    if (a == 0) continue;
-    out.setPixelRgba(p.x, p.y, p.r, p.g, p.b, a);
-    if (a > 40) {
-      minX = math.min(minX, p.x);
-      maxX = math.max(maxX, p.x);
-      minY = math.min(minY, p.y);
-      maxY = math.max(maxY, p.y);
+  final cutOut = clear > w * h * .02;
+  if (!cutOut && !removePaper) return img.encodePng(im);
+
+  final out = img.Image(width: w, height: h, numChannels: 4);
+  if (cutOut) {
+    for (final p in im) {
+      if (p.a > 0) out.setPixelRgba(p.x, p.y, p.r, p.g, p.b, p.a);
+    }
+  } else {
+    // Brightness of the paper around each spot, so that shadows and uneven light go too.
+    final lum = Float32List(w * h);
+    for (final p in im) {
+      lum[p.y * w + p.x] = img.getLuminance(p).toDouble();
+    }
+    final cell = math.max(8, (math.max(w, h) / 14).ceil()), cw = (w / cell).ceil(), chh = (h / cell).ceil();
+    final paper = List<double>.filled(cw * chh, 0);
+    for (var cy = 0; cy < chh; cy++) {
+      for (var cx = 0; cx < cw; cx++) {
+        final v = <double>[
+          for (var y = cy * cell; y < math.min(h, (cy + 1) * cell); y += 2)
+            for (var x = cx * cell; x < math.min(w, (cx + 1) * cell); x += 2) lum[y * w + x]
+        ]..sort();
+        paper[cy * cw + cx] = v[(v.length * .85).floor().clamp(0, v.length - 1)];
+      }
+    }
+    // a spot filled with ink takes its paper from its neighbours
+    final near = [
+      for (var cy = 0; cy < chh; cy++)
+        for (var cx = 0; cx < cw; cx++)
+          () {
+            final v = <double>[
+              for (var y = math.max(0, cy - 1); y <= math.min(chh - 1, cy + 1); y++)
+                for (var x = math.max(0, cx - 1); x <= math.min(cw - 1, cx + 1); x++) paper[y * cw + x]
+            ]..sort();
+            return math.max(paper[cy * cw + cx], v[v.length ~/ 2]);
+          }()
+    ];
+    double paperAt(int x, int y) {
+      final fx = ((x + .5) / cell - .5).clamp(0.0, cw - 1.0), fy = ((y + .5) / cell - .5).clamp(0.0, chh - 1.0);
+      final x0 = fx.floor(), y0 = fy.floor(), x1 = math.min(cw - 1, x0 + 1), y1 = math.min(chh - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
+      final a = near[y0 * cw + x0] * (1 - tx) + near[y0 * cw + x1] * tx, b = near[y1 * cw + x0] * (1 - tx) + near[y1 * cw + x1] * tx;
+      return math.max(1, a * (1 - ty) + b * ty);
+    }
+
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        lum[y * w + x] /= paperAt(x, y); // 1 = paper
+      }
+    }
+    final sorted = [for (var i = 0; i < lum.length; i += 3) lum[i]]..sort();
+    final ink = math.min(sorted[(sorted.length * .005).floor()], .85);
+    if (sorted[(sorted.length * .0005).floor()] > .85) return null; // a blank sheet
+    final cut = ink + (1 - ink) * (.5 + .45 * strength.clamp(0.0, 1.0));
+    for (final p in im) {
+      final l = lum[p.y * w + p.x];
+      if (l >= cut) continue;
+      final a = ((cut - l) / math.max(.01, cut - ink) * 255 * 1.6).clamp(0, 255).toInt();
+      if (a > 0) out.setPixelRgba(p.x, p.y, p.r, p.g, p.b, a);
     }
   }
+  var minX = w, minY = h, maxX = -1, maxY = -1;
+  for (final p in out) {
+    if (p.a <= 40) continue;
+    minX = math.min(minX, p.x);
+    maxX = math.max(maxX, p.x);
+    minY = math.min(minY, p.y);
+    maxY = math.max(maxY, p.y);
+  }
   if (maxX < 0) return null;
-  final pad = 6;
-  final crop = img.copyCrop(out,
-      x: math.max(0, minX - pad),
-      y: math.max(0, minY - pad),
-      width: math.min(im.width, maxX + pad) - math.max(0, minX - pad),
-      height: math.min(im.height, maxY + pad) - math.max(0, minY - pad));
-  return img.encodePng(crop);
+  const pad = 6;
+  final x0 = math.max(0, minX - pad), y0 = math.max(0, minY - pad);
+  return img.encodePng(img.copyCrop(out, x: x0, y: y0, width: math.min(w, maxX + pad + 1) - x0, height: math.min(h, maxY + pad + 1) - y0));
 }
 
-/// Create a signature or initials: draw, type or upload.
-Future<SavedSig?> createSignatureDialog(BuildContext context, {String kind = 'sig', Color accent = const Color(0xFFD6342C)}) {
-  return showDialog<SavedSig>(context: context, builder: (_) => _CreateSig(kind: kind, accent: accent));
+Uint8List? _cleanJob((Uint8List, bool, double, int) j) => cleanSignatureImage(j.$1, removePaper: j.$2, strength: j.$3, turns: j.$4);
+
+/// Pictures the app can't read by itself (HEIC and the like), as PNG by way of the system.
+Future<Uint8List?> _viaSystem(Uint8List bytes) async {
+  try {
+    final codec = await ui.instantiateImageCodec(bytes);
+    final im = (await codec.getNextFrame()).image;
+    final bd = await im.toByteData(format: ui.ImageByteFormat.png);
+    im.dispose();
+    codec.dispose();
+    return bd?.buffer.asUint8List();
+  } catch (_) {
+    return null;
+  }
+}
+
+bool _readable(Uint8List b) {
+  try {
+    return img.findDecoderForData(b) != null;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Create a signature or initials: draw, type or import a picture. With
+/// [importImage] it asks for the picture at once; [image] is one already read.
+Future<SavedSig?> createSignatureDialog(BuildContext context, {String kind = 'sig', Color accent = const Color(0xFFD6342C), bool importImage = false, Uint8List? image}) {
+  return showDialog<SavedSig>(context: context, builder: (_) => _CreateSig(kind: kind, accent: accent, importImage: importImage, image: image));
 }
 
 class _CreateSig extends StatefulWidget {
-  const _CreateSig({required this.kind, required this.accent});
+  const _CreateSig({required this.kind, required this.accent, this.importImage = false, this.image});
+  final bool importImage;
+  final Uint8List? image;
   final String kind;
   final Color accent;
   @override
@@ -200,15 +283,36 @@ class _CreateSig extends StatefulWidget {
 }
 
 class _CreateSigState extends State<_CreateSig> with SingleTickerProviderStateMixin {
-  late final TabController tabs = TabController(length: 3, vsync: this);
+  late final TabController tabs = TabController(length: 3, vsync: this, initialIndex: widget.importImage || widget.image != null ? 2 : 0);
   late String kind = widget.kind;
   final strokes = <List<Offset>>[];
   Color ink = const Color(0xFF111111);
   double width = 3;
   final name = TextEditingController();
   String font = sigFonts.first.$1;
-  Uint8List? upload;
+  Uint8List? source, upload; // the picture as chosen, and as it will be saved
+  bool removePaper = true;
+  double strength = .5;
+  int turns = 0, _job = 0;
+  String? problem;
   bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.image != null) {
+      _use(widget.image!);
+    } else if (widget.importImage) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _pick());
+    }
+  }
+
+  @override
+  void dispose() {
+    tabs.dispose();
+    name.dispose();
+    super.dispose();
+  }
 
   static const inks = [Color(0xFF111111), Color(0xFF0B3D91), Color(0xFF1565C0)];
 
@@ -234,13 +338,50 @@ class _CreateSigState extends State<_CreateSig> with SingleTickerProviderStateMi
   }
 
   Future<void> _pick() async {
-    final f = await FilePicker.pickFile(type: FileType.image);
-    if (f == null) return;
-    setState(() => busy = true);
-    final r = await compute(cleanSignatureImage, await f.readAsBytes());
+    Uint8List? b;
+    try {
+      final f = await FilePicker.pickFile(type: FileType.image);
+      if (f == null) return;
+      b = await f.readAsBytes();
+    } catch (_) {}
+    if (!mounted) return;
+    if (b == null || b.isEmpty) return setState(() => problem = 'The picture couldn’t be opened.');
+    await _use(b);
+  }
+
+  Future<void> _use(Uint8List b) async {
     setState(() {
-      upload = r;
+      busy = true;
+      problem = null;
+    });
+    final ok = _readable(b) ? b : await _viaSystem(b);
+    if (!mounted) return;
+    if (ok == null) {
+      return setState(() {
+        busy = false;
+        source = upload = null;
+        problem = 'This kind of picture can’t be read here. Try a PNG or JPG.';
+      });
+    }
+    source = ok;
+    turns = 0;
+    await _clean();
+  }
+
+  Future<void> _clean() async {
+    final src = source;
+    if (src == null) return;
+    final n = ++_job;
+    setState(() => busy = true);
+    Uint8List? r;
+    try {
+      r = await compute(_cleanJob, (src, removePaper, strength, turns));
+    } catch (_) {}
+    if (!mounted || n != _job) return; // changed again meanwhile
+    setState(() {
       busy = false;
+      upload = r;
+      problem = r != null ? null : (removePaper ? 'No signature found on this picture. Switch off “Remove background” to use it as it is.' : 'This picture couldn’t be read.');
     });
   }
 
@@ -263,7 +404,7 @@ class _CreateSigState extends State<_CreateSig> with SingleTickerProviderStateMi
           TabBar(controller: tabs, onTap: (_) => setState(() {}), tabs: const [
             Tab(icon: Icon(Icons.gesture), text: 'Draw'),
             Tab(icon: Icon(Icons.keyboard_outlined), text: 'Type'),
-            Tab(icon: Icon(Icons.image_outlined), text: 'Upload'),
+            Tab(icon: Icon(Icons.image_outlined), text: 'Import image'),
           ]),
           const SizedBox(height: 10),
           Expanded(
@@ -318,19 +459,51 @@ class _CreateSigState extends State<_CreateSig> with SingleTickerProviderStateMi
                 ),
                 Row(children: [for (final c in inks) _dot(c)]),
               ]),
-              // upload
+              // import
               Column(children: [
                 Expanded(
                   child: Container(
                     width: double.infinity,
                     decoration: BoxDecoration(color: Colors.white, border: Border.all(color: Colors.black26), borderRadius: BorderRadius.circular(10)),
-                    child: upload == null
-                        ? const Center(child: Text('A photo or scan of your signature on white paper.\nThe paper is removed automatically.', textAlign: TextAlign.center))
-                        : Padding(padding: const EdgeInsets.all(12), child: Image.memory(upload!)),
+                    child: Stack(alignment: Alignment.center, children: [
+                      if (upload != null)
+                        Padding(padding: const EdgeInsets.all(12), child: Image.memory(upload!, key: const ValueKey('sigImport'), gaplessPlayback: true))
+                      else if (!busy)
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(problem ?? 'Use a picture of your signature, initials or company stamp:\na PNG, a scan, or a photo of it on paper.',
+                              textAlign: TextAlign.center, style: TextStyle(color: problem == null ? Colors.black54 : widget.accent)),
+                        ),
+                      if (busy) const CircularProgressIndicator(),
+                    ]),
                   ),
                 ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(onPressed: busy ? null : _pick, icon: const Icon(Icons.upload_file), label: const Text('Choose picture…')),
+                const SizedBox(height: 6),
+                Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, alignment: WrapAlignment.center, children: [
+                  OutlinedButton.icon(onPressed: _pick, icon: const Icon(Icons.upload_file, size: 18), label: Text(source == null ? 'Choose picture…' : 'Another…')),
+                  if (source != null) ...[
+                    FilterChip(
+                        label: const Text('Remove background'),
+                        selected: removePaper,
+                        onSelected: (v) {
+                          removePaper = v;
+                          _clean();
+                        }),
+                    IconButton(
+                        tooltip: 'Turn',
+                        onPressed: () {
+                          turns++;
+                          _clean();
+                        },
+                        icon: const Icon(Icons.rotate_90_degrees_cw_outlined)),
+                    if (removePaper)
+                      Tooltip(
+                        message: 'Left: only strong ink. Right: faint lines too.',
+                        child: SizedBox(
+                            width: 120, child: Slider(value: strength, onChanged: (v) => setState(() => strength = v), onChangeEnd: (_) => _clean())),
+                      ),
+                  ],
+                ]),
               ]),
             ]),
           ),
@@ -338,7 +511,7 @@ class _CreateSigState extends State<_CreateSig> with SingleTickerProviderStateMi
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: busy ? null : _save, style: FilledButton.styleFrom(backgroundColor: widget.accent), child: const Text('Save')),
+        FilledButton(onPressed: busy || tabs.index == 2 && upload == null ? null : _save, style: FilledButton.styleFrom(backgroundColor: widget.accent), child: const Text('Save')),
       ],
     );
   }
@@ -398,6 +571,14 @@ class _ManageSigsState extends State<_ManageSigs> {
       Row(children: [
         Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
         const Spacer(),
+        TextButton.icon(
+          onPressed: () async {
+            final s = await createSignatureDialog(context, kind: kind, accent: widget.accent, importImage: true);
+            if (s != null) _load();
+          },
+          icon: const Icon(Icons.image_outlined),
+          label: const Text('Import'),
+        ),
         TextButton.icon(
           onPressed: () async {
             final s = await createSignatureDialog(context, kind: kind, accent: widget.accent);

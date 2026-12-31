@@ -1095,10 +1095,14 @@ class _HomeState extends State<Home> {
       ];
 
   /// Place your saved signature (or initials); the first time, create one.
-  Future<void> _signature({String kind = 'sig', bool choose = false}) async {
+  Future<void> _signature({String kind = 'sig', bool choose = false, bool importImage = false}) async {
     await _endEdit();
-    SavedSig? sig = choose ? await manageSignaturesDialog(context, accent: accent) : await SignatureStore.preferred(kind);
-    if (!choose && sig == null && mounted) sig = await createSignatureDialog(context, kind: kind, accent: accent);
+    SavedSig? sig = importImage
+        ? await createSignatureDialog(context, kind: kind, accent: accent, importImage: true)
+        : choose
+            ? await manageSignaturesDialog(context, accent: accent)
+            : await SignatureStore.preferred(kind);
+    if (!choose && !importImage && sig == null && mounted) sig = await createSignatureDialog(context, kind: kind, accent: accent);
     if (sig == null) return;
     await _setPendingImage(sig.png, sig.kind == 'init' ? 60 : 150);
     s.setTool(Tool.signature);
@@ -2234,6 +2238,7 @@ class _HomeState extends State<Home> {
         children.addAll([
           TextButton.icon(onPressed: () => _signature(kind: 'sig'), icon: const Icon(Icons.draw_outlined, size: 18), label: const Text('Signature')),
           TextButton.icon(onPressed: () => _signature(kind: 'init'), icon: const Icon(Icons.short_text, size: 18), label: const Text('Initials')),
+          TextButton.icon(onPressed: () => _signature(importImage: true), icon: const Icon(Icons.image_outlined, size: 18), label: const Text('Import image…')),
           TextButton.icon(onPressed: () => _signature(choose: true), icon: const Icon(Icons.collections_bookmark_outlined, size: 18), label: const Text('My signatures…')),
           TextButton.icon(onPressed: _signDigitally, icon: const Icon(Icons.verified_outlined, size: 18), label: const Text('Sign digitally…')),
         ]);
