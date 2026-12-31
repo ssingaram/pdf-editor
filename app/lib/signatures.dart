@@ -388,8 +388,8 @@ class _CreateSigState extends State<_CreateSig> with SingleTickerProviderStateMi
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Row(children: [
-        const Text('New '),
+      title: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        const Text('New'),
         SegmentedButton<String>(
           showSelectedIcon: false,
           segments: const [ButtonSegment(value: 'sig', label: Text('Signature')), ButtonSegment(value: 'init', label: Text('Initials'))],
